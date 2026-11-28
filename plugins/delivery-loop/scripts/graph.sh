@@ -72,6 +72,12 @@
 #                               primitive, a compare-and-set against the node as
 #                               the plan saw it, and printed as
 #                               `fix: <op> <id> <from> -> <to>: <reason>`.
+#                               <op> is transition, reclaim, ping or flag; a
+#                               ping and a flag move nothing (<from> == <to>):
+#                               a flag (rule 12, a comment verdict at an
+#                               in-review task's PR head) sets needs_human and
+#                               puts its reason, `REVIEW-NEEDS-HUMAN: …`, on
+#                               the node as a comment.
 #                               Records cascade (x -> done, so its dependent ->
 #                               ready), so applying stops at the first record
 #                               not applied: the rest of the plan rests on it.

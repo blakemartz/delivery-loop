@@ -5,8 +5,8 @@
 # task-queue.sh / claim-task.sh compatibility wrappers. Golden cases GC33 (the
 # reaper), GC42 (the issue is closed), GC61 (task-queue.sh byte-identical to
 # v0.1.4), GC68 (external nodes), GC71 (task+epic is a task), GC75 (a keyword
-# close survives a reopen), GC77 and GC78 (rules 9 and 10 applied by
-# `reconcile --fix`, on github and on local, and the plan that follows); plus the H0 bootstrap (close-on-merge into a
+# close survives a reopen), GC77, GC78, GC79 and GC80 (rules 9, 10, 11 and 12
+# applied by `reconcile --fix`, on github and on local, and the plan that follows); plus the H0 bootstrap (close-on-merge into a
 # non-default BASE_BRANCH, once per (issue, PR)), the reconcile compare-and-set
 # on updatedAt, exit 4/75 handling, and comments past gh's 100-per-issue cap.
 #
@@ -165,8 +165,8 @@ eq "GC42: the dependent is relabelled ready in the same pass" '["size:S","status
 g -- reconcile
 eq "GC42: the next pass has nothing to do (the marker makes the PR applied)" "" "$out"
 
-# --- GC77, GC78: rules 9 and 10 applied by reconcile --fix, on github and on local ----
-# Each task has an open agent PR, and no approve verdict stands at its head:
+# --- GC77-GC80: rules 9-12 applied by reconcile --fix, on github and on local ----
+# Each task has an open agent PR. For #30-#37 no approve verdict stands at its head:
 #   #30 approved; its PR was approved at an older head (rule 9: head moved).
 #   #31 approved at an older head; the head carries a REQUEST_CHANGES verdict.
 #   #33 in-review; a REQUEST_CHANGES verdict at the head and no transition
@@ -176,9 +176,15 @@ eq "GC42: the next pass has nothing to do (the marker makes the PR applied)" "" 
 #   #37 approved; its formal approving review at the head was dismissed (what
 #       a revoked approval is on gitlab): the trailer is still there, no
 #       verdict stands.
+#   #38 in-review; an APPROVE verdict at the head and no transition followed
+#       it (the approve-side stall, GC79).
+#   #39 in-review; a COMMENT verdict at the head (GC80).
 # Rule 10 sends #31, #33 and #34 to changes-requested. Rule 9 sends #30, #36
-# and #37 back to in-review, and the following plan reviews all three: none
-# waits for a transition that nothing would make. The controls stay
+# and #37 back to in-review, and the following plan reviews #30 and #37: neither
+# waits for a transition that nothing would make. Rule 11 sends #38 to approved,
+# and that plan merges it. Rule 12 flags #39 needs-human, with a comment, once;
+# #36 (in-review after rule 9, a comment verdict at its head) is flagged by the
+# second pass. Neither is ever reviewed again. The controls stay
 # approved: #32's PR is approved at its head, and #35's carries a
 # REQUEST_CHANGES and then an APPROVE at the same head (the latest verdict wins
 # either way). pr.jq gives PR <n> the head <n>000…0.
@@ -189,8 +195,10 @@ board '[ i(30; "approved, head moved"; ["task","status:approved","size:S"]; "x")
          i(34; "approved, then changes requested at that head"; ["task","status:approved","size:S"]; "x"),
          i(35; "changes requested, then approved at that head"; ["task","status:approved","size:S"]; "x"),
          i(36; "approved, then a comment verdict at that head"; ["task","status:approved","size:S"]; "x"),
-         i(37; "approved, the approval dismissed"; ["task","status:approved","size:S"]; "x") ]' "$tmp/gc77.json"
-prs '[ range(130; 138) as $n | pr($n; "OPEN"; "main"; "Delivery-Task: \($n - 100)"; "task/\($n - 100)--x") ]
+         i(37; "approved, the approval dismissed"; ["task","status:approved","size:S"]; "x"),
+         i(38; "in review, approved at head"; ["task","status:in-review","size:S"]; "x"),
+         i(39; "in review, a comment verdict at head"; ["task","status:in-review","size:S"]; "x") ]' "$tmp/gc77.json"
+prs '[ range(130; 140) as $n | pr($n; "OPEN"; "main"; "Delivery-Task: \($n - 100)"; "task/\($n - 100)--x") ]
      | map(.headRefOid as $h
            | def v($verdict; $sha; $hour): {author: {login: "shim-user"}, createdAt: "2026-06-01T0\($hour):00:00Z",
                body: "## Adversarial review — verdict: \($verdict)\n\nReviewed-Head: \($sha)"};
@@ -201,6 +209,7 @@ prs '[ range(130; 138) as $n | pr($n; "OPEN"; "main"; "Delivery-Task: \($n - 100
                           elif .number == 135 then [v("REQUEST_CHANGES"; $h; 1), v("APPROVE"; $h; 2)]
                           elif .number == 136 then [v("APPROVE"; $h; 1), v("COMMENT"; $h; 2)]
                           elif .number == 137 then []
+                          elif .number == 139 then [v("COMMENT"; $h; 1)]
                           else [v("APPROVE"; $h; 1)] end)
            | if .number == 137
              then .reviews = [{author: {login: "shim-user"}, state: "DISMISSED",
@@ -213,21 +222,30 @@ gc77_fix="$(printf '%s\n' \
   'fix: transition 33 in-review -> changes-requested: PR #133 has a request-changes verdict at its head 1330000' \
   'fix: transition 34 approved -> changes-requested: PR #134 has a request-changes verdict at its head 1340000' \
   'fix: transition 36 approved -> in-review: PR #136 has no approve verdict at its current head 1360000' \
-  'fix: transition 37 approved -> in-review: PR #137 has no approve verdict at its current head 1370000')"
-gc77_end='["in-review","changes-requested","approved","changes-requested","changes-requested","approved","in-review","in-review"]'
+  'fix: transition 37 approved -> in-review: PR #137 has no approve verdict at its current head 1370000' \
+  'fix: transition 38 in-review -> approved: PR #138 has an approve verdict at its head 1380000')"
+# flag_reason <pr>: rule 12's reason, which is also the comment on the node.
+flag_reason() { echo "REVIEW-NEEDS-HUMAN: PR #$1 has only a comment verdict at its head ${1}0000. A comment verdict decides nothing, so the loop does not review that head again: post an approve or request-changes verdict at it, or push a new head, then clear needs-human."; }
+gc77_fix="$(printf '%s\n' "fix: flag 39 in-review -> in-review: $(flag_reason 139)" "$gc77_fix")"
+gc80_fix="fix: flag 36 in-review -> in-review: $(flag_reason 136)"
+gc77_end='["in-review","changes-requested","approved","changes-requested","changes-requested","approved","in-review","in-review","approved","in-review"]'
 # plan_acts: the last tick-plan.sh output as sorted "<action> <pr|id>" strings.
 plan_acts() { jq -c '[.actions[] | "\(.action) \(.pr // .id)"] | sort' <<<"$out"; }
-gc78_plan='["merge 132","merge 135","patch 131","patch 133","patch 134","review 130","review 136","review 137"]'
+gc78_plan='["merge 132","merge 135","merge 138","patch 131","patch 133","patch 134","review 130","review 137"]'
 # gc78_stuck: the last plan's PR waiting lines (`PR #<n> (<id>) …`) for the
-# superseded (#136) and the dismissed (#137) approval.
-gc78_stuck() { jq -c '[.waiting[] | select(test("^PR #13[67] "))]' <<<"$out"; }
+# moved (#130) and the dismissed (#137) approval.
+gc78_stuck() { jq -c '[.waiting[] | select(test("^PR #13[07] "))]' <<<"$out"; }
+# gc80_waits: the last plan's PR and needs-human waiting lines for the two
+# comment heads (#36, #39).
+gc80_waits() { jq -c '[.waiting[] | select(test("^PR #13[69] |^3[69] needs-human$"))] | sort' <<<"$out"; }
+gc80_waiting='["39 needs-human","PR #136 (36) has only a comment verdict at its head 1360000: awaiting a human (reconcile flags it needs-human)"]'
 load "$tmp/gc77.json" "$tmp/gc77-prs.json"
 run -- "$scripts/tick-plan.sh" --parallel 9 --auto-merge
 eq "GC78 github: before reconcile, approve-then-request-changes at one head is not proposed for merge" \
   '["merge 132","merge 135"]' "$(plan_acts)"
 g -- reconcile --fix
 # Record order follows each backend's list order, so the lines are compared sorted.
-eq "GC77 GC78 github: reconcile --fix applies rules 9 and 10 and prints each record (exit 0)" "0|$gc77_fix" "$rc|$(sort <<<"$out")"
+eq "GC77-GC80 github: reconcile --fix applies rules 9 to 12 and prints each record (exit 0)" "0|$gc77_fix" "$rc|$(sort <<<"$out")"
 eq "GC77 github: the head-moved task is relabelled in-review" '["size:S","status:in-review","task"]' "$(labels 30)"
 eq "GC78 github: the task with a request-changes verdict at its new head is relabelled changes-requested" \
   '["size:S","status:changes-requested","task"]' "$(labels 31)"
@@ -242,32 +260,62 @@ eq "GC78 github: the task whose approve a comment verdict superseded is relabell
   '["size:S","status:in-review","task"]' "$(labels 36)"
 eq "GC78 github: the task whose approval was dismissed is relabelled in-review" \
   '["size:S","status:in-review","task"]' "$(labels 37)"
+eq "GC79 github: the in-review task approved at its head is relabelled approved" \
+  '["size:S","status:approved","task"]' "$(labels 38)"
+eq "GC80 github: the in-review task with a comment verdict at its head is labelled needs-human, still in-review, with one comment saying why" \
+  "[\"needs-human\",\"size:S\",\"status:in-review\",\"task\"]|$(jq -c '[.]' <<<"\"$(flag_reason 139)\"")" \
+  "$(labels 39)|$(bodies 39)"
 g -- list
-eq "GC77 GC78 github: the nodes read back at their repaired statuses" "$gc77_end" \
-  "$(jq -c '[.[] | select((.id | tonumber) >= 30 and (.id | tonumber) <= 37)] | sort_by(.id) | map(.status)' <<<"$out")"
+eq "GC77-GC80 github: the nodes read back at their repaired statuses" "$gc77_end" \
+  "$(jq -c '[.[] | select((.id | tonumber) >= 30 and (.id | tonumber) <= 39)] | sort_by(.id) | map(.status)' <<<"$out")"
 run -- "$scripts/tick-plan.sh" --parallel 9 --auto-merge
-eq "GC78 github: the following plan emits patch for each request-changes head, and review for the moved, the comment and the dismissed head" \
+eq "GC78 GC79 GC80 github: the following plan emits patch for each request-changes head, merge for the head rule 11 recorded as approved, and review for the moved and the dismissed head only" \
   "$gc78_plan" "$(plan_acts)"
-eq "GC78 github: neither the comment head nor the dismissed head is left waiting" '[]' "$(gc78_stuck)"
+eq "GC78 github: neither the moved head nor the dismissed head is left waiting" '[]' "$(gc78_stuck)"
+eq "GC80 github: both comment heads wait on a human, the flagged one as needs-human" "$gc80_waiting" "$(gc80_waits)"
 g -- reconcile --fix
-eq "GC77 GC78 github: the next pass has nothing to do" "0|" "$rc|$out"
+eq "GC80 github: the second pass flags the comment head rule 9 sent back, and plans nothing for the node flagged before" \
+  "0|$gc80_fix" "$rc|$out"
+run -- "$scripts/tick-plan.sh" --parallel 9 --auto-merge
+eq "GC80 github: no plan reviews a comment head" '[]' "$(jq -c '[.actions[] | select(.pr == 136 or .pr == 139)]' <<<"$out")"
+g -- reconcile --fix
+eq "GC77-GC80 github: the next pass has nothing to do" "0|" "$rc|$out"
+eq "GC80 github: each comment head was flagged once (one comment each)" "1|1" \
+  "$(bodies 36 | jq length)|$(bodies 39 | jq length)"
 # The same board on the local backend (the forge is still the gh shim).
 sd77="$tmp/gc77-state"
-for id in 30 31 32 33 34 35 36 37; do
-  status=approved; [ "$id" != 33 ] || status=in-review
+for id in 30 31 32 33 34 35 36 37 38 39; do
+  status=approved
+  case "$id" in 33|38|39) status=in-review ;; esac
   g GRAPH_BACKEND=local STATE_DIR="$sd77" -- create "{\"id\":\"$id\",\"kind\":\"task\",\"title\":\"task $id\",\"size\":\"S\",\"status\":\"$status\"}"
 done
 g GRAPH_BACKEND=local STATE_DIR="$sd77" -- reconcile --fix
-eq "GC77 GC78 local: reconcile --fix applies rules 9 and 10 and prints each record (exit 0)" "0|$gc77_fix" "$rc|$(sort <<<"$out")"
+eq "GC77-GC80 local: reconcile --fix applies rules 9 to 12 and prints each record (exit 0)" "0|$gc77_fix" "$rc|$(sort <<<"$out")"
 g GRAPH_BACKEND=local STATE_DIR="$sd77" -- list
-eq "GC77 GC78 local: the nodes end at the same statuses" "$gc77_end" \
+eq "GC77-GC80 local: the nodes end at the same statuses" "$gc77_end" \
   "$(jq -c 'sort_by(.id) | map(.status)' <<<"$out")"
+eq "GC80 local: only the in-review task with a comment verdict at its head is needs_human" '["39"]' \
+  "$(jq -c '[.[] | select(.needs_human) | .id]' <<<"$out")"
+# local_notes <id>: the node's journal comment bodies, as a JSON array.
+local_notes() {
+  g GRAPH_BACKEND=local STATE_DIR="$sd77" -- show "$1" --events
+  jq -c -s '[.[1:][] | select(.op == "comment") | .body]' <<<"$out"
+}
+eq "GC80 local: one comment on the node says why" "$(jq -c '[.]' <<<"\"$(flag_reason 139)\"")" "$(local_notes 39)"
 run GRAPH_BACKEND=local STATE_DIR="$sd77" -- "$scripts/tick-plan.sh" --parallel 9 --auto-merge
-eq "GC78 local: the following plan emits patch for each request-changes head, and review for the moved, the comment and the dismissed head" \
+eq "GC78 GC79 GC80 local: the following plan emits patch for each request-changes head, merge for the head rule 11 recorded as approved, and review for the moved and the dismissed head only" \
   "$gc78_plan" "$(plan_acts)"
-eq "GC78 local: neither the comment head nor the dismissed head is left waiting" '[]' "$(gc78_stuck)"
+eq "GC78 local: neither the moved head nor the dismissed head is left waiting" '[]' "$(gc78_stuck)"
+eq "GC80 local: both comment heads wait on a human, the flagged one as needs-human" "$gc80_waiting" "$(gc80_waits)"
 g GRAPH_BACKEND=local STATE_DIR="$sd77" -- reconcile --fix
-eq "GC77 GC78 local: the next pass has nothing to do" "0|" "$rc|$out"
+eq "GC80 local: the second pass flags the comment head rule 9 sent back, and plans nothing for the node flagged before" \
+  "0|$gc80_fix" "$rc|$out"
+run GRAPH_BACKEND=local STATE_DIR="$sd77" -- "$scripts/tick-plan.sh" --parallel 9 --auto-merge
+eq "GC80 local: no plan reviews a comment head" '[]' "$(jq -c '[.actions[] | select(.pr == 136 or .pr == 139)]' <<<"$out")"
+g GRAPH_BACKEND=local STATE_DIR="$sd77" -- reconcile --fix
+eq "GC77-GC80 local: the next pass has nothing to do" "0|" "$rc|$out"
+eq "GC80 local: each comment head was flagged once (one comment each)" "1|1" \
+  "$(local_notes 36 | jq length)|$(local_notes 39 | jq length)"
 
 # --- GC33: the reaper sees only linked PRs, past gh's default page of 30 ------------
 stale_claim='| .assignees = [{login: "shim-user"}] | .comments = [c("CLAIM agent-1 h-1-1 t"; "2026-01-02T00:00:00Z")]'
@@ -712,5 +760,24 @@ expect "crash window: the close lands, its marker fails: exit 1, the operator is
 expect "… and the apply loop stops there" '! log_has "issue edit 21"'
 run -- "$backend" reconcile '{"op":"bogus","id":"21","from":"a","to":"b","reason":"r","updated_at":"t"}'
 expect "an unknown op is refused (exit 1)" '[ "$rc" = 1 ]'
+# A flag record (rule 12): the reason as a comment, then the needs-human label.
+flag_rec=$(jq -c '.op = "flag" | .to = "blocked" | .reason = "REVIEW-NEEDS-HUMAN: why"' <<<"$rec")
+load "$tmp/gc42.json" "$tmp/gc42-prs.json"
+run -- "$backend" reconcile "$(jq -c '.to = "ready"' <<<"$flag_rec")"
+expect "a flag record that moves the status is refused (exit 1), nothing written" \
+  '[ "$rc" = 1 ] && ! log_has "issue edit" && ! log_has "issue comment"'
+: > "$st/fail-issue-comment"
+run -- "$backend" reconcile "$flag_rec"
+eq "flag crash window: the comment fails -> exit 1 and the node is not flagged (the next pass flags it)" \
+  '1|["size:S","status:blocked","task"]' "$rc|$(labels 21)"
+load "$tmp/gc42.json" "$tmp/gc42-prs.json"
+run -- "$backend" reconcile "$flag_rec"
+eq "a flag record: needs-human set, the status kept, the reason posted (exit 0)" \
+  '0|["needs-human","size:S","status:blocked","task"]|"REVIEW-NEEDS-HUMAN: why"' \
+  "$rc|$(labels 21)|$(issue 21 '.comments[-1].body')"
+g -- show 21
+run -- "$backend" reconcile "$(jq -c --arg at "$(jq -r .updated_at <<<"$out")" '.updated_at = $at' <<<"$flag_rec")"
+eq "a flag record for a node already needs-human: exit 4, no second comment" \
+  "4|1" "$rc|$(issue 21 '[.comments[] | select(.body | startswith("REVIEW-NEEDS-HUMAN"))] | length')"
 
 if [ "$fails" = 0 ]; then echo "graph-github-write-test: all passed"; else exit 1; fi

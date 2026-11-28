@@ -1,0 +1,6 @@
+{"flags": {"auto_merge": true},
+ "nodes": [{"id": "t-stall", "status": "in-review"},
+           {"id": "t-ok", "status": "approved"}],
+ "prs": [{"number": 101, "task_id": "t-stall", "reviewed_at_head": true, "approved_at_head": true,
+          "head_sha": "a99409e000000000000000000000000000000000"},
+         {"number": 102, "task_id": "t-ok", "reviewed_at_head": true, "approved_at_head": true}]}

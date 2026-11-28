@@ -226,8 +226,8 @@ Every forge adapter's `pr-view`/`pr-list` emits PRs of exactly this shape
 | `labels` | [string] | |
 | `patch_iteration` | int | highest `Patch iteration: n/3` found in the PR comments (0 if none). |
 | `reviewed_at_head` | bool | true when some review **or** comment carries a `Reviewed-Head: <sha>` trailer equal to `head_sha`. Every verdict body ends with that trailer, whatever the form: formal review, GitLab note, or comment fallback. A comment has no commit of its own, so the trailer is the only forge-independent way to tie a verdict to a head (GC28, GC29). It says a verdict was posted at the head, whatever that verdict is and whether or not it still stands: a dismissed review's or a revoked approval's trailer counts here too. Which verdict stands there is `verdict_at_head`. |
-| `approved_at_head` | bool | true when `verdict_at_head` is `approve`: the **latest** verdict naming `head_sha` is an approve (a formal approving review that is not dismissed, or a comment (a GitLab note) whose verdict heading names `APPROVE`; §7.1 `pr-reviews`). A later request-changes or comment verdict at the same head supersedes it; a plain comment carrying the trailer and an approve at an older head do not count. This is what "approved at the PR's current head" means in §5 (merge, rebase, reconcile rule 9); it implies `reviewed_at_head`, and `validate_pr` rejects a PR that has it without `reviewed_at_head`, or whose `verdict_at_head` disagrees (GC28, GC77, GC78). |
-| `verdict_at_head` | `approve` \| `request-changes` \| `comment` \| null | the verdict at the head: that of the **latest** verdict whose `Reviewed-Head:` trailer equals `head_sha`, or null when no verdict names it (`backends/forge-verdict.jq`, one rule for every adapter; GC78). Only approve, request-changes and comment are verdicts: a dismissed review (github, gitea), a revoked approval (gitlab, §7.3) and a pending review are skipped, so the verdict before them stands. Latest is by the verdict's timestamp. A tie, or a verdict with no readable timestamp, never resolves in the approve's favour: at one instant request-changes outranks comment outranks approve; an undated approve is the oldest, an undated request-changes or comment the newest. Non-null implies `reviewed_at_head` (`validate_pr`). `request-changes` here is what reconcile rule 10 acts on (§5). |
+| `approved_at_head` | bool | true when `verdict_at_head` is `approve`: the **latest** verdict naming `head_sha` is an approve (a formal approving review that is not dismissed, or a comment (a GitLab note) whose verdict heading names `APPROVE`; §7.1 `pr-reviews`). A later request-changes or comment verdict at the same head supersedes it; a plain comment carrying the trailer and an approve at an older head do not count. This is what "approved at the PR's current head" means in §5 (merge, rebase, reconcile rules 9 and 11); it implies `reviewed_at_head`, and `validate_pr` rejects a PR that has it without `reviewed_at_head`, or whose `verdict_at_head` disagrees (GC28, GC77, GC78). |
+| `verdict_at_head` | `approve` \| `request-changes` \| `comment` \| null | the verdict at the head: that of the **latest** verdict whose `Reviewed-Head:` trailer equals `head_sha`, or null when no verdict names it (`backends/forge-verdict.jq`, one rule for every adapter; GC78). Only approve, request-changes and comment are verdicts: a dismissed review (github, gitea), a revoked approval (gitlab, §7.3) and a pending review are skipped, so the verdict before them stands. Latest is by the verdict's timestamp. A tie, or a verdict with no readable timestamp, never resolves in the approve's favour: at one instant request-changes outranks comment outranks approve; an undated approve is the oldest, an undated request-changes or comment the newest. Non-null implies `reviewed_at_head` (`validate_pr`). `request-changes` here is what reconcile rule 10 acts on, and `comment` what rule 12 acts on (§5). |
 | `approved_head_sha` | string \| null | `head_sha` whenever `approved_at_head` is true (`validate_pr` rejects anything else), even when an approve dated later names another head (a head that returned to an earlier sha). Otherwise the head the **latest approval** names (its `Reviewed-Head:` trailer), whether or not that approval still stands: an approve verdict, superseded or not, or one that was dismissed or revoked (a `dismissed` `pr-reviews` entry counts unless its body is headed as a request-changes or comment verdict; a dismissed formal review keeps no state of its own). So an approve at the current head that was dismissed or revoked gives `head_sha`, not an older approve's head. A tie or an undated entry resolves towards `head_sha`: a head is never reported as moved on a doubt. Null when no approval names a head. Reconcile rule 9 reads it to tell a moved head (another sha) from an approval that never covered, or no longer covers, the current head (§5). |
 | `agent` | bool | the PR carries the `agent-authored` label. Only agent PRs are patched, reviewed, rebased or merged by the loop (design spec §5.2). |
 | `author` | string | |
@@ -271,7 +271,9 @@ What each backend returns:
 Events are a read-only view. A comment's text, `Delivery-*:` and `Depends-on:` lines
 included, never changes the node's parsed metadata: the trailer block is read from
 the body only (§6.2). The only comments that feed node fields are the documented
-markers (`CLAIM`, `STALE-CLAIM-PING`, `AUTO-CLOSE: PR #<n>`, …; §4.1).
+markers (`CLAIM`, `STALE-CLAIM-PING`, `AUTO-CLOSE: PR #<n>`, …; §4.1). Reconcile's
+`REVIEW-NEEDS-HUMAN:` comment (§5 rule 12) is a script-written marker too, but
+feeds no field: the `needs-human` flag it comes with is the state.
 
 The events are read before anything is printed, so a failed read prints nothing
 (exit 1, or 3 at `LIST_LIMIT`).
@@ -346,6 +348,7 @@ spec's §5 table, which is amended to match (§16):
 | in-review | changes-requested | agent (reviewer) | verdict REQUEST_CHANGES |
 | changes-requested | in-review | agent (patcher) | fixes pushed |
 | in-review | approved | agent (reviewer) | verdict APPROVE |
+| in-review | approved | reconcile | every open agent PR of the task has an approve as the latest verdict at its current head (`approved_at_head`), and the reviewer's own transition was not made: the merge rule, or a human, takes it (reconcile rule 11, GC79). |
 | in-review \| approved | changes-requested | reconcile | the open agent PR's latest verdict at its current head is a request-changes (`verdict_at_head`), and the reviewer's own transition was not made (`in-review`) or is not legal (`approved`): the patcher takes it (reconcile rule 10, GC78). From `approved`, no other actor may make this move. |
 | approved | in-review | reconcile | the open agent PR has no approve verdict at its current head (`approved_at_head` false: the head moved since its approval, or no approve verdict stands there): it is re-reviewed before any merge (reconcile rule 9, GC77). No other actor may make this move. |
 | blocked \| ready \| claimed \| in-review \| changes-requested \| approved | done | reconcile | PR with this `task_id` merged into the node's `target_branch` (GC42). `claimed` covers a merge that lands before the label edit; `blocked`/`ready` cover label drift and human-driven PRs (reconcile rule 3: any open status). |
@@ -367,7 +370,10 @@ spec's §5 table, which is amended to match (§16):
 
 **`reconcile.jq`.** Input: `{nodes, prs, now}`. `prs` contains the open PRs plus the
 PRs merged since the oldest open node was created; §6.2 and §6.3 describe the
-backend queries. Output: a list of fix records `{op, id, from, to, reason}`. A
+backend queries. Output: a list of fix records `{op, id, from, to, reason}`. `op`
+is `transition` (a status move), `reclaim` (rule 5), `ping` (rule 6) or `flag`
+(rule 12); a `ping` and a `flag` move nothing (`from == to`), so the transition
+table has no say over them. A
 rule-3 record also carries an optional `pr`: the number of the merged PR it
 applies, the same PR its reason `PR #<n> merged into <base>` names, so a backend
 reads the PR from the record instead of parsing the reason. Other records have no
@@ -439,10 +445,11 @@ reads the PR from the record instead of parsing the reason. Other records have n
    superseded, or one that was dismissed or revoked. (A request-changes as the
    latest verdict at the head is rule 10's, which runs first.) In every one of
    these cases the node is then `in-review` with no standing approve or
-   request-changes verdict at its head, which is what rule 4 reviews, whether or
-   not a superseded, dismissed or revoked verdict left a `Reviewed-Head:`
-   trailer there: the node does not wait silently and is not escalated to
-   `needs-human` (GC78). The record's
+   request-changes verdict at its head. A head with no verdict standing at it
+   (none at all, or only a dismissed or revoked one, whether or not that left a
+   `Reviewed-Head:` trailer there) is what rule 4 reviews: the node does not
+   wait silently and is not escalated to `needs-human` (GC78). A head whose
+   latest verdict is a comment is rule 12's on the next pass. The record's
    reason names the PR, its head and the actual cause, so `--fix` prints
    `fix: transition <id> approved -> in-review: PR #<n> head moved to <sha7> since its approval`
    when the PR's latest approval names another head (`approved_head_sha`
@@ -473,6 +480,43 @@ reads the PR from the record instead of parsing the reason. Other records have n
    a node). A `claimed` node is rule 4's first (`in-review`); the next pass
    applies rule 10. Rule 10 is applied after rule 4 and before rule 9; a PR that
    merged meanwhile is rule 3's (`done`), which runs first.
+11. **Approve at the head → approved.** An `in-review` task with at least one
+   open agent PR (its `task_id`), every one of them with `approved_at_head` true
+   (§4.2: the latest verdict naming the PR's current head is an approve), goes
+   to `approved` (GC79). This is the transition the reviewer posts with its
+   verdict; reconcile makes it when the reviewer did not, so the node does not
+   wait forever on a transition nothing would make, and the tick's merge rule
+   (rule 1 below) or a human takes the PR on the next plan. The record's reason
+   names the PR and its head, so `--fix` prints
+   `fix: transition <id> in-review -> approved: PR #<n> has an approve verdict at its head <sha7>`;
+   with several PRs for one task, the lowest PR number names the record. One
+   open agent PR of the task without an approve at its head stops the move:
+   rule 9 would send the node straight back. `needs_human` does not stop the
+   move (the tick still takes no action on such a node). A `claimed` node is
+   rule 4's first (`in-review`); the next pass applies rule 11. Rule 11 is
+   applied after rule 10 (a request-changes on any PR of the task wins) and
+   before rule 9; a PR that merged meanwhile is rule 3's (`done`), which runs
+   first. It runs none of the reviewer's side effects (`NOTIFY_APPROVE_CMD`).
+12. **Comment verdict at the head → needs-human, once.** An `in-review` task,
+   `needs_human` false, with an open agent PR (its `task_id`) whose
+   `verdict_at_head` is `comment` (§4.2) gets one `flag` record (GC80). A
+   comment verdict decides nothing, and reviewing that head again would only
+   add another one, on every tick, without bound; so rule 4 below does not
+   review it, and reconcile hands the node to a human instead. The backend sets
+   `needs_human` and posts the record's reason as a comment on the node (§6.1),
+   and `--fix` prints
+   `fix: flag <id> in-review -> in-review: REVIEW-NEEDS-HUMAN: PR #<n> has only a comment verdict at its head <sha7>. …`
+   (the reason goes on to say what settles it). With several such PRs for one
+   task, the lowest PR number names the record. `needs_human` is the guard, so
+   a node is flagged once: the next pass plans nothing for it. A human settles
+   it by posting an approve or request-changes verdict at that head (rule 11 or
+   10 then records it) or by pushing a new head, and clears the flag; clearing
+   the flag while the comment is still the latest verdict at the head flags the
+   node again. A head with no verdict, or whose only verdict was dismissed or
+   revoked, is not rule 12's: rule 4 reviews it. An `approved` node is rule 9's
+   first and a `claimed` node rule 4's (`in-review`); the next pass applies rule
+   12. Rule 12 is applied after rules 10, 11 and 9; a PR that merged meanwhile
+   is rule 3's (`done`), which runs first.
 
 **`tick-plan.jq`.** Input: `{nodes, prs, flags: {parallel, auto_merge}, now}`.
 Output: `{mode, actions: [{action, pr?, id?, reason}], board: {<status>: count},
@@ -492,6 +536,8 @@ rules, in priority order, encode today's `delivery-tick` (GC12–GC20, GC39):
    (`… is approved, but no approve verdict stands at its head <sha7>: awaiting reconcile`)
    and never merged, with or without `auto_merge`; reconcile moves its node to
    `changes-requested` (rule 10) or back to `in-review` (rule 9) (GC77, GC78).
+   An `in-review` task whose reviewer approved the head but never recorded it
+   becomes `approved` by reconcile rule 11, and then merges here (GC79).
    The PR has no `needs-human` label, and the node's `needs_human` is false.
    The PR's `base` equals the node's `target_branch`; an off-base PR is listed in
    `waiting` for a human. **At most one merge per `task_id`** per plan: among a
@@ -507,20 +553,23 @@ rules, in priority order, encode today's `delivery-tick` (GC12–GC20, GC39):
    `mergeable=="conflicting"`, `patch_iteration < 3`, and `needs_human` is false.
    The rebase pushes a new head, so the next tick's reconcile sends the node back
    to `in-review` (rule 9) and rule 4 reviews that head before any merge (GC77).
-4. **review.** The node is `in-review`, no approve or request-changes verdict
-   stands at the PR's current head (`verdict_at_head` is neither), and
+4. **review.** The node is `in-review`, no verdict stands at the PR's current
+   head (`verdict_at_head` is null), and
    `needs_human` is false; a PR labeled `needs-human` is not reviewed either
    (parity with v0.1.4: never act on needs-human items). So a head is reviewed
-   when it has no verdict at all, when its latest verdict is a comment (a
-   comment verdict decides nothing), and when the only verdict there was
+   when it has no verdict at all, and when the only verdict there was
    dismissed (github, gitea) or revoked (gitlab): `reviewed_at_head` may be
-   true in the last two, and the head is reviewed again all the same. Such a
+   true in the latter, and the head is reviewed again all the same. Such a
    node never waits silently and is never escalated to `needs-human` for it
-   (GC78). A head with a standing approve or request-changes is not reviewed
-   twice: it is listed in `waiting`
+   (GC78). A head with a standing verdict is not reviewed twice. With an
+   approve or a request-changes it is listed in `waiting`
    (`… is reviewed at head <sha7>: awaiting its verdict transition`) until its
-   node moves, by the reviewer's transition or, for a request-changes, by
-   reconcile rule 10.
+   node moves, by the reviewer's transition or by reconcile (rule 11 for an
+   approve, rule 10 for a request-changes). With a comment as the latest
+   verdict it waits on a human (GC80): the PR is listed in `waiting`
+   (`… has only a comment verdict at its head <sha7>: awaiting a human (reconcile flags it needs-human)`)
+   until reconcile rule 12 flags the node, and from then on the node's
+   `<id> needs-human` line stands for it. No plan emits `review` for it.
 5. **promote.** The node is a promote node with status `ready` and `needs_human`
    false (§9). A promote node whose gate went red is not re-run every tick
    (GC19).
@@ -570,7 +619,7 @@ rules, in priority order, encode today's `delivery-tick` (GC12–GC20, GC39):
 | `flag <id> needs-human on\|off` | Sets or clears `needs_human` (github: the `needs-human` label). |
 | `parent <id> <epic>` (github) | Sets the issue's native parent (`gh issue edit --parent`). Idempotent: a no-op when it already has that parent; refuses (exit 1, nothing written) to replace a different existing parent, since re-parenting is a human's call. Needs native relations (gh ≥ 2.94). Used by `migrate --apply`. |
 | `migrate-plan` (github) | The edits `migrate` would make, as JSON; read-only. |
-| `reconcile <record>` | Applies one fix record as a compare-and-set against the node as the plan saw it; exit 4 when the node changed. |
+| `reconcile <record>` | Applies one fix record as a compare-and-set against the node as the plan saw it; exit 4 when the node changed. A `flag` record (§5 rule 12) sets `needs_human` and records its reason as a comment on the node (github: the comment, then the `needs-human` label; local: both in one write), only while the node is not yet `needs_human` (else exit 4); the status is kept. |
 | `unlock --force` (local) | Operator cleanup of a lock no process holds (§6.3). Not routed by `graph.sh`. |
 
 `graph.sh` adds:
@@ -1246,7 +1295,9 @@ the case assertions it owns.
 | GC72 | node X `ready` (a human reopened it) whose merged agent PR P into X's target is in `applied_prs`, and a dependent `blocked` on X; the same board with `applied_prs: []`; then a newer merged PR Q not in `applied_prs`; github: comments `AUTO-CLOSE: PR #12 …`, `AUTO-CLOSE: PR #9 …`, `AUTO-CLOSE: PR #12 …`, `AUTO-CLOSE: epic …` | no record for X or the dependent / X → `done` and the dependent → `ready` / X → `done` naming Q; github `applied_prs` `[9,12]` (`[]` with no such comment); local: the same from journal `comment` events (`AUTO-CLOSE: PR #12`, `… #7 merged`, `… #12`, `… #30`, with a torn line and a NUL line beside the markers, and non-markers `… #0`, `… #x9`, `re: AUTO-CLOSE: PR #99`, a `transition` event with that body) → `[7,12,30]`; `create`/`update` refuse `applied_prs` and stored nodes carry none |
 | GC73 | stale (> 4h) agent claims, no open PR, on `in-review` (its PR closed unmerged), `changes-requested`, `approved` and `ready` (a live `CLAIM`, no assignee) nodes; controls: an `in-review` node with an open PR, a fresh agent claim, a human claim | one `RECLAIMED` record each, `→ ready` with the claim cleared; no record for the controls; with `needs_human` set, none |
 | GC77 | (a) reconcile: `approved` tasks with an open agent PR whose `approved_at_head` is false (one with three PRs, one `needs_human`, one whose head carries only a request-changes verdict: `reviewed_at_head` true); controls: a PR approved at its head, a non-agent PR, a closed PR, `in-review` and `changes-requested` nodes. (b) tick-plan, `--auto-merge`: approved PRs, one with no verdict at its head, one with only a request-changes verdict at its head, one conflicting; then the rebase's new head. (c) `graph.sh reconcile --fix` over such a board, on the github backend (write shim) and on the local backend | (a) one `approved → in-review` record per task (lowest PR number), none for the controls; legal for actor `reconcile` only. The reason states the cause: `PR #<n> head moved to <sha7> since its approval` when the latest approval names another head, `PR #<n> has no approve verdict at its current head <sha7>` otherwise (an approval with no verdict, an approve superseded by a comment verdict, a trailer differing from the head only in case; and, through each adapter's own normalization, a PR approved at an older head whose approve at the current head was dismissed (github, gitea) or revoked (gitlab)). A head whose latest verdict is a request-changes is GC78's. (b) no `merge` and no `rebase` for either head that lacks an approve, a `waiting` line `… is approved, but no approve verdict stands at its head <sha7>: awaiting reconcile` each; after the rebase: no `merge`, reconcile → `in-review`, the next plan emits `review` at the new head, and `merge` only once that head is approved. (c) the record is applied: the head-moved node ends `in-review` on both backends, a node approved at its head stays `approved`, and a second pass plans nothing. Parity: both backends plan the same record (board F3) |
-| GC78 | (a) reconcile: tasks with an open agent PR whose `verdict_at_head` is `request-changes`: `in-review` (the stall), `approved` with the approve at that same head, `approved` at an older head, one with three PRs, one `needs_human`; controls: a `claimed` node, a `changes-requested` node, a comment and an approve verdict at the head, a non-agent PR, a closed PR, a promote node. (b) tick-plan, `--auto-merge`: `approved` PRs whose approve at the head was followed by a request-changes, or by a comment verdict, at that same head, or was revoked (`reviewed_at_head` true, `verdict_at_head` null); an `in-review` PR with a request-changes at its head. (c) `graph.sh reconcile --fix`, then `tick-plan.sh`, over such a board on the github backend (write shim) and on the local backend | (a) one `→ changes-requested` record per task, reason `PR #<n> has a request-changes verdict at its head <sha7>` (lowest PR number); the `claimed` node goes `in-review` (rule 4) and to `changes-requested` on the next pass; none for the other controls; `approved → changes-requested` is legal for actor `reconcile` only. (b) no `merge` and no `rebase` for a superseded or revoked approve, with or without `auto_merge`, a `waiting` line each; after reconcile the plan emits `patch` for both request-changes PRs, the comment head and the revoked head are back `in-review`, and the same plan emits `review` for each of those two (reasons `in review, only a comment verdict at head <sha7>` and `in review, no standing verdict at head <sha7>`), with no `waiting` line for either; an `in-review` head with a standing approve or request-changes is not reviewed. (c) the records are applied: each request-changes node ends `changes-requested` on both backends and the following plan emits `patch` for each; a node whose approve a comment verdict superseded, and one whose approving review was dismissed, end `in-review` and that plan emits `review` for each; a PR refused and then approved at one head stays `approved` and merges, and a second pass plans nothing |
+| GC78 | (a) reconcile: tasks with an open agent PR whose `verdict_at_head` is `request-changes`: `in-review` (the stall), `approved` with the approve at that same head, `approved` at an older head, one with three PRs, one `needs_human`; controls: a `claimed` node, a `changes-requested` node, a comment and an approve verdict at the head, a non-agent PR, a closed PR, a promote node. (b) tick-plan, `--auto-merge`: `approved` PRs whose approve at the head was followed by a request-changes, or by a comment verdict, at that same head, or was revoked (`reviewed_at_head` true, `verdict_at_head` null); an `in-review` PR with a request-changes at its head. (c) `graph.sh reconcile --fix`, then `tick-plan.sh`, over such a board on the github backend (write shim) and on the local backend | (a) one `→ changes-requested` record per task, reason `PR #<n> has a request-changes verdict at its head <sha7>` (lowest PR number); the `claimed` node goes `in-review` (rule 4) and to `changes-requested` on the next pass; none for the other controls; `approved → changes-requested` is legal for actor `reconcile` only. (b) no `merge` and no `rebase` for a superseded or revoked approve, with or without `auto_merge`, a `waiting` line each; after reconcile the plan emits `patch` for both request-changes PRs, the comment head and the revoked head are back `in-review`, and the same plan emits `review` for the revoked head (reason `in review, no standing verdict at head <sha7>`), with no `waiting` line for it; the comment head is GC80's (not reviewed, waiting on a human); an `in-review` head with a standing approve or request-changes is not reviewed. (c) the records are applied: each request-changes node ends `changes-requested` on both backends and the following plan emits `patch` for each; a node whose approve a comment verdict superseded, and one whose approving review was dismissed, end `in-review`, and that plan emits `review` for the dismissed one only (the comment head is GC80's); a PR refused and then approved at one head stays `approved` and merges, and once GC80's flag is applied a further pass plans nothing |
+| GC79 | (a) reconcile: `in-review` tasks whose open agent PR is approved at its head (`approved_at_head` true): the stall, one with two such PRs, one `needs_human`; controls: a task with one PR approved and one with no verdict, a task with an approve on one PR and a request-changes on another, a `claimed` node, an `approved` and a `changes-requested` node, a head with no verdict, a non-agent PR, a closed PR, a promote node. (b) tick-plan, `--auto-merge`: an `in-review` PR with a standing approve at its head, beside an approved one. (c) `graph.sh reconcile --fix`, then `tick-plan.sh --auto-merge`, over such a board on the github backend (write shim) and on the local backend | (a) one `in-review → approved` record per task, reason `PR #<n> has an approve verdict at its head <sha7>` (lowest PR number); the request-changes task goes `changes-requested` (rule 10); the `claimed` node goes `in-review` (rule 4) and to `approved` on the next pass, where rule 9 sends none of them back; none for the other controls (the mixed task, were it `approved`, would go straight back by rule 9); `in-review → approved` is legal for actors `reconcile` and `agent` (the reviewer) only. (b) before reconcile: no `merge` and no `review` for it, the `waiting` line `… is reviewed at head <sha7>: awaiting its verdict transition`; after: `merge` at that head under `auto_merge`, `… is approved: awaiting a human merge` without. (c) the record is applied: the node ends `approved` on both backends and the following plan emits `merge` for its PR |
+| GC80 | (a) reconcile: `in-review` tasks with an open agent PR whose `verdict_at_head` is `comment`: one PR, three PRs (two with a comment verdict), one beside a PR approved at its head; controls: a `needs_human` node, a task with a request-changes on another PR, an `approved` node, a `claimed` node, a head with no verdict, a head whose only verdict was dismissed, a `changes-requested` node, a non-agent PR, a closed PR, a promote node. (b) tick-plan: an `in-review` PR whose latest verdict at its head is a comment, beside a head with no verdict, a head whose only verdict was dismissed, and an `approved` PR whose approval was revoked. (c) `graph.sh reconcile --fix`, then `tick-plan.sh`, twice, over a board with an `in-review` comment head and an `approved` node whose approve a comment verdict superseded, on the github backend (write shim) and on the local backend; the backends' `reconcile` primitive on a `flag` record | (a) one `flag` record per task (`from == to == in-review`), reason `REVIEW-NEEDS-HUMAN: PR #<n> has only a comment verdict at its head <sha7>. …` (lowest PR number); the request-changes task goes `changes-requested` (rule 10); the `approved` node goes `in-review` (rule 9) and the `claimed` node `in-review` (rule 4), and both are flagged on the next pass, which plans nothing for the nodes flagged before; none for the other controls; a flag cleared while the comment verdict still stands is flagged again. (b) no plan emits `review` for the comment head: before the flag its `waiting` line is `… has only a comment verdict at its head <sha7>: awaiting a human (reconcile flags it needs-human)`, after it `<id> needs-human`; the no-verdict, dismissed and revoked heads are reviewed as in GC78. (c) the `in-review` node is flagged by the first pass (github: the `needs-human` label and one comment carrying the reason; local: `needs_human` true, a `transition` event and one `comment` event), the superseded one goes `in-review` and is flagged by the second, a third pass plans nothing, and each node carries exactly one such comment; a `flag` record with `from != to` is refused (exit 1), one for a node already `needs_human` exits 4 with nothing written, and on github a failed comment leaves the node unflagged |
 
 **Tick plan:**
 

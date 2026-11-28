@@ -262,6 +262,7 @@ eq "a reclaim of a node with no agent claim exits 4" 4 "$rc"
 before=$(cat "$A"/epics/*.json "$A/events.jsonl" | cksum)
 for bad in '{"op":"close","id":"y","from":"ready","to":"done","reason":"x","updated_at":"x"}' \
            '{"op":"ping","id":"y","from":"ready","to":"done","reason":"x","updated_at":"x"}' \
+           '{"op":"flag","id":"y","from":"ready","to":"done","reason":"x","updated_at":"x"}' \
            '{"op":"transition","id":"y","from":"ready","to":"done","reason":"x"}' \
            '{"op":"transition","id":"Y Y","from":"ready","to":"done","reason":"x","updated_at":"x"}' \
            '{"op":"transition","id":"y","from":"ready","to":"done","reason":"x","updated_at":"x","extra":1}' \
@@ -273,6 +274,17 @@ done
 gl "$A" -- reconcile "{\"op\":\"transition\",\"id\":\"y\",\"from\":\"ready\",\"to\":\"bogus\",\"reason\":\"x\",\"updated_at\":\"$stamp\"}"
 eq "reconcile refuses a record whose result fails validate_node (exit 1)" 1 "$rc"
 eq "refused records write nothing" "$before" "$(cat "$A"/epics/*.json "$A/events.jsonl" | cksum)"
+# A flag record (rule 12): needs_human and the reason commit together, once.
+gl "$A" -- reconcile "{\"op\":\"flag\",\"id\":\"y\",\"from\":\"ready\",\"to\":\"ready\",\"reason\":\"REVIEW-NEEDS-HUMAN: why\",\"updated_at\":\"$stamp\"}"
+g "$A" -- show y --events
+eq "a flag record: needs_human set, the status kept, a transition event and the reason as a comment event" \
+  '0|{"status":"ready","needs_human":true}|[["transition","ready","ready","needs-human on"],["comment",null,null,"REVIEW-NEEDS-HUMAN: why"]]' \
+  "$rc|$(jq -c -s '.[0] | {status, needs_human}' <<<"$out")|$(jq -c -s '.[-2:] | map([.op, .from, .to, .body])' <<<"$out")"
+stamp=$(jq -r -s '.[0].updated_at' <<<"$out")
+before=$(cat "$A"/epics/*.json "$A/events.jsonl" | cksum)
+gl "$A" -- reconcile "{\"op\":\"flag\",\"id\":\"y\",\"from\":\"ready\",\"to\":\"ready\",\"reason\":\"REVIEW-NEEDS-HUMAN: why\",\"updated_at\":\"$stamp\"}"
+eq "a flag record for a node already needs_human: exit 4, nothing written" \
+  "4|$before" "$rc|$(cat "$A"/epics/*.json "$A/events.jsonl" | cksum)"
 
 # --- the apply loop stops at the first stale record (reconcile records cascade) ---
 # x is in-review with a merged PR (301), dep is blocked on x: the plan is
