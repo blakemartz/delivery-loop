@@ -14,8 +14,9 @@
 #                            `verdict_at_head`; forge-verdict.jq).
 #   gh_approved_at_head    — the same → bool: that verdict is an approve (§4.2
 #                            `approved_at_head`).
-#   gh_approved_head_sha   — the same → the head its latest approve verdict names,
-#                            or null (§4.2 `approved_head_sha`).
+#   gh_approved_head_sha   — the same → the head its latest approval names, standing
+#                            or not (a dismissed review included), or null (§4.2
+#                            `approved_head_sha`; forge-verdict.jq).
 #   gh_comments            — `gh pr view --json comments` → [{author, body, at, url}]
 #   gh_merged_since($t)    — keep list elements whose `mergedAt` ≥ ISO-8601 $t
 #

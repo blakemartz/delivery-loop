@@ -52,9 +52,10 @@
 #      approved_at_head is false -> in-review (GC77): no approve verdict
 #      covers what would merge. The reason names the PR, its head and the
 #      actual cause: `PR #N head moved to <sha7> since its approval` when the
-#      PR's latest approve verdict names another head (approved_head_sha: a
-#      push, or the loop's own rebase action), else `PR #N has no approve
-#      verdict at its current head <sha7>` (an approval recorded with no
+#      PR's latest approval names another head (approved_head_sha: a push,
+#      or the loop's own rebase action; an approve at the current head that
+#      was dismissed or revoked is still the latest approval), else `PR #N
+#      has no approve verdict at its current head <sha7>` (an approval recorded with no
 #      verdict, or an approve there that a later comment verdict superseded
 #      or that was dismissed or revoked). In each case the tick's review
 #      rule then reviews that head again: an in-review task with no standing
@@ -216,7 +217,8 @@ def _rule10($open):
 # no approve verdict stands at the PR's head, so the approved node goes back to
 # in-review and tick-plan's review rule picks the head up: it reviews any
 # in-review head with no standing approve or request-changes verdict. The head
-# moved only when the latest approve verdict names another one.
+# moved only when the latest approval names another one (approved_head_sha, §4.2:
+# a dismissed or revoked approve at the head is still the latest approval).
 def _rule9($open):
   _offer_all(
     _subjects

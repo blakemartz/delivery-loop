@@ -247,6 +247,58 @@ eq "GC77 records carry exactly {op, id, from, to, reason}; no warnings" '[["from
 eq "GC77 the fix line reads approved -> in-review: PR #N head moved to <sha7> since its approval" \
   'transition gc77-moved approved -> in-review: PR #771 head moved to d4c5c18 since its approval' \
   "$(jq -r '.[0] | "\(.op) \(.id) \(.from) -> \(.to): \(.reason)"' "$tmp/out")"
+# The same reason from each adapter's own normalization, not a hand-set
+# `approved_head_sha`: approved at an older head, then approved at the current
+# head, and that approval dismissed (github, gitea) or revoked (gitlab). The head
+# did not move since the approval that the node records, so the reason must not
+# say it did. Control: without the dismissed or revoked approval the head moved.
+bk="$here/../backends"
+AH=aaaaaaa000000000000000000000000000000000; AO=bbbbbbb000000000000000000000000000000000
+# adapter_reason <adapter pr json>: rule 9's reason for an approved task with that PR.
+adapter_reason() {
+  jq -c -L "$lib" -L "$fx" --argjson pr "$1" 'include "expand"; include "reconcile";
+    {nodes: [{id: "gc77-forge", status: "approved"}], prs: []} | full_input | .prs = [$pr]
+    | reconcile_plan | .records | map("\(.from)->\(.to): \(.reason)")' <<<null
+}
+gh_fpr() { # <reviews json>
+  jq -c -L "$lib" -L "$bk" --arg h "$AH" --argjson r "$1" 'include "forge-github";
+    {number: 5, url: "u", state: "OPEN", headRefName: "h", baseRefName: "main", headRefOid: $h,
+     mergeStateStatus: "CLEAN", statusCheckRollup: [], body: "Delivery-Task: gc77-forge",
+     labels: [{name: "agent-authored"}], comments: [], reviews: $r, author: {login: "a"}} | gh_pr("local")' <<<null
+}
+gt_fpr() { # <reviews json>
+  jq -c -L "$lib" -L "$bk" --arg h "$AH" --argjson r "$1" 'include "forge-gitea";
+    {pr: {number: 5, html_url: "u", state: "open", merged: false, mergeable: true, body: "Delivery-Task: gc77-forge",
+          head: {ref: "h", sha: $h}, base: {ref: "main"}, labels: [{name: "agent-authored"}], user: {login: "a"}},
+     statuses: [], comments: [], reviews: $r} | gt_pr("local")' <<<null
+}
+gl_fpr() { # <notes json>
+  jq -c -L "$lib" -L "$bk" --arg h "$AH" --argjson n "$1" 'include "forge-gitlab";
+    {mr: {iid: 5, web_url: "u", state: "opened", source_branch: "h", target_branch: "main", sha: $h,
+          detailed_merge_status: "mergeable", description: "Delivery-Task: gc77-forge",
+          labels: ["agent-authored"], author: {username: "a"}}, notes: $n} | gl_pr("local")' <<<null
+}
+moved='["approved->in-review: PR #5 head moved to aaaaaaa since its approval"]'
+stays='["approved->in-review: PR #5 has no approve verdict at its current head aaaaaaa"]'
+gh_old="{\"state\":\"APPROVED\",\"body\":\"ok\\n\\nReviewed-Head: $AO\",\"author\":{\"login\":\"r\"},\"submittedAt\":\"2026-01-01T00:00:00Z\"}"
+gh_dis="{\"state\":\"DISMISSED\",\"body\":\"ok\\n\\nReviewed-Head: $AH\",\"author\":{\"login\":\"r\"},\"submittedAt\":\"2026-01-02T00:00:00Z\"}"
+eq "GC77 github: approved at an older head, the approve at the head dismissed -> not a moved head" \
+  "$stays" "$(adapter_reason "$(gh_fpr "[$gh_old,$gh_dis]")")"
+eq "GC77 github control: approved at an older head only -> head moved" \
+  "$moved" "$(adapter_reason "$(gh_fpr "[$gh_old]")")"
+gt_old="{\"state\":\"APPROVED\",\"dismissed\":false,\"body\":\"ok\\n\\nReviewed-Head: $AO\",\"user\":{\"login\":\"r\"},\"submitted_at\":\"2026-01-01T00:00:00Z\"}"
+gt_dis="{\"state\":\"APPROVED\",\"dismissed\":true,\"body\":\"ok\\n\\nReviewed-Head: $AH\",\"user\":{\"login\":\"r\"},\"submitted_at\":\"2026-01-02T00:00:00Z\"}"
+eq "GC77 gitea: approved at an older head, the approve at the head dismissed -> not a moved head" \
+  "$stays" "$(adapter_reason "$(gt_fpr "[$gt_old,$gt_dis]")")"
+eq "GC77 gitea control: approved at an older head only -> head moved" \
+  "$moved" "$(adapter_reason "$(gt_fpr "[$gt_old]")")"
+gl_old="{\"system\":false,\"body\":\"## Adversarial review — verdict: APPROVE\\n\\nReviewed-Head: $AO\",\"author\":{\"username\":\"q\"},\"created_at\":\"2026-01-01T00:00:00Z\"}"
+gl_new="{\"system\":false,\"body\":\"## Adversarial review — verdict: APPROVE\\n\\nReviewed-Head: $AH\",\"author\":{\"username\":\"r\"},\"created_at\":\"2026-01-02T00:00:00Z\"}"
+gl_rev="{\"system\":true,\"body\":\"unapproved this merge request\",\"author\":{\"username\":\"r\"},\"created_at\":\"2026-01-03T00:00:00Z\"}"
+eq "GC77 gitlab: approved at an older head, the approval of the head revoked -> not a moved head" \
+  "$stays" "$(adapter_reason "$(gl_fpr "[$gl_old,$gl_new,$gl_rev]")")"
+eq "GC77 gitlab control: approved at an older head only -> head moved" \
+  "$moved" "$(adapter_reason "$(gl_fpr "[$gl_old]")")"
 run_sparse gc77 '.prs |= map(.reviewed_at_head = true | .approved_at_head = true | .verdict_at_head = "approve" | .approved_head_sha = .head_sha)'
 eq "GC77 control: every PR approved at its head -> no record" '[]' "$(moves)"
 run_sparse gc77 '.prs |= map(.reviewed_at_head = true)'

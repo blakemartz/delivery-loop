@@ -43,13 +43,20 @@
 #   approved_head_sha($sha)    — the same list → $sha itself when approved_at_head($sha)
 #                                (the current head wins over an approve dated later at
 #                                another head: a head that returned to an earlier
-#                                sha). Otherwise the head the latest approve verdict
-#                                names (its last `Reviewed-Head:` line, lower-cased;
-#                                $sha itself when it names $sha), or null when no
-#                                approve verdict names a head (§4.2
-#                                `approved_head_sha`). Superseded approves count
-#                                there: this says which head was approved last, not
-#                                whether that approval stands.
+#                                sha). Otherwise the head the latest approval names
+#                                (its last `Reviewed-Head:` line, lower-cased; $sha
+#                                itself when it names $sha), or null when no approval
+#                                names a head (§4.2 `approved_head_sha`). This says
+#                                which head was approved last, not whether that
+#                                approval stands, so an approval here is an approve
+#                                verdict, superseded or not, or a `dismissed` entry (a
+#                                dismissed review, a revoked approval) unless its body
+#                                is headed as a request-changes or comment verdict:
+#                                the approve at the current head that was dismissed or
+#                                revoked is still the last approval, and an older
+#                                approve at another head is not. Latest is by `at`; a
+#                                tie or an undated entry resolves towards the current
+#                                head, so a head is never reported as moved on a doubt.
 #   with_verdict_heading($v)   — a body about to be posted as verdict $v → that body,
 #                                headed `## Adversarial review — verdict: <V>` when it
 #                                has no verdict heading; an error when its heading
@@ -114,13 +121,23 @@ def verdict_at_head($sha):
 
 def approved_at_head($sha): verdict_at_head($sha) == "approve";
 
+# Input: one entry. True for an approval, standing or not: an approve verdict, or
+# a dismissed entry that was one. A dismissed formal review keeps no state of its
+# own (github reports only DISMISSED), so it counts unless its body is headed as
+# another verdict.
+def _was_approval:
+  .verdict == "approve"
+  or (.verdict == "dismissed" and (.body | body_verdict | . == null or . == "approve"));
+
 def approved_head_sha($sha):
   ($sha // "" | ascii_downcase) as $head
   | if approved_at_head($sha) then $sha
-    else [ .[] | select(.verdict == "approve" and (_reviewed_heads | length) > 0) ]
-         | max_by(_verdict_order)
-         | if . == null then null
-           else _reviewed_heads | if any(.[]; . == $head) then $sha else last end end
+    else [ .[] | select(_was_approval)
+           | {heads: _reviewed_heads, t: (.at | verdict_time)}
+           | select(.heads | length > 0)
+           | .at_head = any(.heads[]; . == $head) ]
+         | max_by([ (if .t != null then 1 elif .at_head then 2 else 0 end), (.t // 0), .at_head ])
+         | if . == null then null elif .at_head then $sha else .heads | last end
     end;
 
 def _headed($verdict): verdict_heading + ($verdict | ascii_upcase | gsub("-"; "_")) + "\n\n" + .;

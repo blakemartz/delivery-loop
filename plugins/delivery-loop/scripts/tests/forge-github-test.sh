@@ -123,7 +123,8 @@ at_head "an approve trailer in upper case matches the head" '[]' \
 # GC78: the verdict at a head is the latest verdict naming it (§4.2
 # verdict_at_head), across formal reviews and comment-form verdicts; a dismissed
 # review is no verdict, so the one before it stands. approved_head_sha is the
-# head the latest approve names.
+# head the latest approval names, a dismissed one included: an approve at the
+# head that was dismissed is still the last approval, so the head did not move.
 head_verdict() { # <name> <reviews json> <comments json> <want "verdict approved approved-head">
   got=$(jq -r -L "$here/../lib" -L "$here/../backends" --arg h "$H" --argjson r "$2" --argjson c "$3" \
     'include "forge-github"; {headRefOid: $h, reviews: $r, comments: $c}
@@ -156,9 +157,22 @@ head_verdict "approve, then a comment verdict at the same head" \
   "$(rvt APPROVED "$H" 15:00)" "$(cmt COMMENT "$H" 16:00)" "comment false $H"
 head_verdict "approve, then a request-changes that was dismissed: the approve stands" \
   "$(both "$(rvt APPROVED "$H" 15:00)" "$(rvt DISMISSED "$H" 16:00)")" '[]' "approve true $H"
-head_verdict "a dismissed approval (unchanged: it does not count)" "$(rvt DISMISSED "$H" 15:00)" '[]' "null false null"
+head_verdict "a dismissed approval does not count (unchanged); its head is still the approved head" \
+  "$(rvt DISMISSED "$H" 15:00)" '[]' "null false $H"
 head_verdict "request-changes, then an approve that was dismissed: the request-changes stands" \
-  "$(both "$(rvt CHANGES_REQUESTED "$H" 15:00)" "$(rvt DISMISSED "$H" 16:00)")" '[]' "request-changes false null"
+  "$(both "$(rvt CHANGES_REQUESTED "$H" 15:00)" "$(rvt DISMISSED "$H" 16:00)")" '[]' "request-changes false $H"
+head_verdict "approved at an older head, then an approve at the head that was dismissed: the head did not move since its approval" \
+  "$(both "$(rvt APPROVED "$O" 15:00)" "$(rvt DISMISSED "$H" 16:00)")" '[]' "null false $H"
+head_verdict "the same, the dismissed review listed first" \
+  "$(both "$(rvt DISMISSED "$H" 16:00)" "$(rvt APPROVED "$O" 15:00)")" '[]' "null false $H"
+head_verdict "a dismissed approve at an older head, then an approve at a later one: the approved head is the later approve's" \
+  "$(both "$(rvt DISMISSED "$H" 15:00)" "$(rvt APPROVED "$O" 16:00)")" '[]' "null false $O"
+head_verdict "approved at an older head, a dismissed review at the head headed REQUEST_CHANGES: no approval of the head, it moved" \
+  "$(both "$(rvt APPROVED "$O" 15:00)" "$(jq -c '.[0].body |= "## Adversarial review — verdict: REQUEST_CHANGES\n\n" + .' <<<"$(rvt DISMISSED "$H" 16:00)")")" '[]' "null false $O"
+head_verdict "approved at an older head and a dismissed approve at the head, one instant: not reported as a moved head" \
+  "$(both "$(rvt APPROVED "$O" 15:00)" "$(rvt DISMISSED "$H" 15:00)")" '[]' "null false $H"
+head_verdict "approved at an older head, an undated dismissed approve at the head: not reported as a moved head" \
+  "$(both "$(rvt APPROVED "$O" 15:00)" "$(rvt DISMISSED "$H" "")")" '[]' "null false $H"
 head_verdict "approve and request-changes at the same instant: the approve does not win" \
   "$(rvt APPROVED "$H" 15:00)" "$(cmt REQUEST_CHANGES "$H" 15:00)" "request-changes false $H"
 head_verdict "an undated approve never outranks a dated request-changes" \

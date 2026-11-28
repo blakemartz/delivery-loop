@@ -139,9 +139,13 @@ gl_head_verdict "an approval and its APPROVE note" \
   "$(notes "$(sn 'approved this merge request' r 15:00:00.000)" "$(vn APPROVE r 15:00:01.000)")" "true approve true $GH"
 gl_head_verdict "a revoked approval: its APPROVE note does not count" \
   "$(notes "$(sn 'approved this merge request' r 15:00:00.000)" "$(vn APPROVE r 15:00:01.000)" "$(sn "$UN" r 16:00:00.000)")" \
-  "true null false null"
+  "true null false $GH"
+gl_head_verdict "approved at an older head, then an approval of the head that was revoked: the head did not move since its approval" \
+  "$(notes "$(jq -c '.body |= sub("Reviewed-Head: .*"; "Reviewed-Head: bbbbbbb000000000000000000000000000000000")' <<<"$(vn APPROVE q 14:00:00.000)")" \
+           "$(vn APPROVE r 15:00:01.000)" "$(sn "$UN" r 16:00:00.000)")" \
+  "true null false $GH"
 gl_head_verdict "an approval revoked in the note's own millisecond is revoked" \
-  "$(notes "$(vn APPROVE r 15:00:01.000)" "$(sn "$UN" r 15:00:01.000)")" "true null false null"
+  "$(notes "$(vn APPROVE r 15:00:01.000)" "$(sn "$UN" r 15:00:01.000)")" "true null false $GH"
 gl_head_verdict "another user's revocation leaves the approval standing" \
   "$(notes "$(vn APPROVE r 15:00:01.000)" "$(sn "$UN" other 16:00:00.000)")" "true approve true $GH"
 gl_head_verdict "a revocation before the APPROVE note (revoked, then approved again) leaves it standing" \
@@ -150,11 +154,11 @@ gl_head_verdict "revoked, then approved again with a new note: the new note stan
   "$(notes "$(vn APPROVE r 15:00:01.000)" "$(sn "$UN" r 16:00:00.000)" "$(vn APPROVE r 17:00:00.000)")" "true approve true $GH"
 gl_head_verdict "a revoked approval under an earlier request-changes: the request-changes stands" \
   "$(notes "$(vn REQUEST_CHANGES q 14:00:00.000)" "$(vn APPROVE r 15:00:01.000)" "$(sn "$UN" r 16:00:00.000)")" \
-  "true request-changes false null"
+  "true request-changes false $GH"
 gl_head_verdict "a human note that only says so is no revocation" \
   "$(notes "$(vn APPROVE r 15:00:01.000)" "$(jq -c '.system = false' <<<"$(sn "$UN" r 16:00:00.000)")")" "true approve true $GH"
 gl_head_verdict "a revocation with an unreadable timestamp revokes" \
-  "$(notes "$(vn APPROVE r 15:00:01.000)" "$(jq -c '.created_at = null' <<<"$(sn "$UN" r 16:00:00.000)")")" "true null false null"
+  "$(notes "$(vn APPROVE r 15:00:01.000)" "$(jq -c '.created_at = null' <<<"$(sn "$UN" r 16:00:00.000)")")" "true null false $GH"
 gl_head_verdict "an APPROVE note, then a REQUEST_CHANGES note at the same head" \
   "$(notes "$(vn APPROVE r 15:00:01.000)" "$(vn REQUEST_CHANGES r 16:00:00.000)")" "true request-changes false $GH"
 gl_head_verdict "a REQUEST_CHANGES note, then an APPROVE note at the same head" \

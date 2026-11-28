@@ -211,9 +211,10 @@ gt_head_verdict() { # <name> <reviews json> <comments json> <want "verdict appro
   rc=0; out="$got"; err=""; want="$4"
   expect "GC78: $1 -> verdict/approved at head, approved head: $want" '[ "$got" = "$want" ]'
 }
-# gt_rvt <state> <hh:mm> [dismissed] / gt_cmt <VERDICT> <hh:mm>: one review / one
-# verdict comment at the head, timed (gitea stamps carry an offset).
-gt_rvt() { jq -cn --arg s "$1" --arg h "$H" --arg t "$2" --argjson d "${3:-false}" '[{state: $s, dismissed: $d, body: "body\n\nReviewed-Head: \($h)", user: {login: "r"}, submitted_at: "2026-11-08T\($t):00+01:00", commit_id: "x"}]'; }
+# gt_rvt <state> <hh:mm> [dismissed] [verdict head] / gt_cmt <VERDICT> <hh:mm>:
+# one review / one verdict comment, timed (gitea stamps carry an offset), at the
+# head unless another one is given.
+gt_rvt() { jq -cn --arg s "$1" --arg h "${4:-$H}" --arg t "$2" --argjson d "${3:-false}" '[{state: $s, dismissed: $d, body: "body\n\nReviewed-Head: \($h)", user: {login: "r"}, submitted_at: "2026-11-08T\($t):00+01:00", commit_id: "x"}]'; }
 gt_cmt() { jq -cn --arg v "$1" --arg h "$H" --arg t "$2" '[{body: "## Adversarial review — verdict: \($v)\n\nReviewed-Head: \($h)", user: {login: "r"}, created_at: "2026-11-08T\($t):00+01:00"}]'; }
 gt_both() { jq -cn --argjson a "$1" --argjson b "$2" '$a + $b'; }
 gt_head_verdict "an APPROVED review, then a REQUEST_CHANGES review at the same head" \
@@ -226,7 +227,12 @@ gt_head_verdict "an APPROVE-headed comment, then a REQUEST_CHANGES-headed commen
   "$(gt_both "$(gt_cmt APPROVE 15:00)" "$(gt_cmt REQUEST_CHANGES 16:00)")" "request-changes false $H"
 gt_head_verdict "an APPROVED review, then a dismissed REQUEST_CHANGES review: the approve stands" \
   "$(gt_both "$(gt_rvt APPROVED 15:00)" "$(gt_rvt REQUEST_CHANGES 16:00 true)")" '[]' "approve true $H"
-gt_head_verdict "a dismissed APPROVED review (unchanged: it does not count)" "$(gt_rvt APPROVED 15:00 true)" '[]' "null false null"
+gt_head_verdict "a dismissed APPROVED review does not count (unchanged); its head is still the approved head" \
+  "$(gt_rvt APPROVED 15:00 true)" '[]' "null false $H"
+gt_head_verdict "approved at an older head, then an APPROVED review at the head that was dismissed: the head did not move since its approval" \
+  "$(gt_both "$(gt_rvt APPROVED 15:00 false bbbbbbb000000000000000000000000000000000)" "$(gt_rvt APPROVED 16:00 true)")" '[]' "null false $H"
+gt_head_verdict "a dismissed APPROVED review at an older head, then an APPROVED review at a later one: the approved head is the later approve's" \
+  "$(gt_both "$(gt_rvt APPROVED 15:00 true)" "$(gt_rvt APPROVED 16:00 false bbbbbbb000000000000000000000000000000000)")" '[]' "null false bbbbbbb000000000000000000000000000000000"
 
 # §4.3 on gitea: GRAPH_BACKEND is local, so `Closes #16` (102) is not linkage;
 # the legacy head branch is.
