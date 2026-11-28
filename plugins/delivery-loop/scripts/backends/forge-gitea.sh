@@ -593,7 +593,7 @@ op_pr_review() {
   if ok2xx; then
     form=formal
     url=$(jq -r '.html_url // ""' "$tmp/resp")
-  elif [ "$code" = 422 ] && err_msg | grep -qi 'your own pull'; then
+  elif [ "$code" = 422 ] && grep -qi 'your own pull' <<<"$(err_msg)"; then
     # Gitea rejects approve/reject on one's own PR (GC29): post the same body
     # as a comment; the graph status is the verdict of record.
     form=comment
@@ -647,7 +647,7 @@ op_pr_merge() {
   while :; do
     api POST "$RP/pulls/$n/merge" "$data"
     ok2xx && break
-    if [ "$code" = 405 ] && err_msg | grep -qi 'try again later' && [ "$i" -lt "$POLLS" ]; then
+    if [ "$code" = 405 ] && grep -qi 'try again later' <<<"$(err_msg)" && [ "$i" -lt "$POLLS" ]; then
       i=$((i + 1))
       sleep $((i * 2))
       require_head "$n" "$sha"
