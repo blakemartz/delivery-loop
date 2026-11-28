@@ -446,20 +446,25 @@ echo "==> forge: $FORGE, authenticated as $login"
 # forge_dry_write_ok RES NAME COLOR DESC: RES is exactly what FORGE's adapter
 # documents for a missing label under FORGE_DRY_RUN (forge.sh header): github's
 # `gh label create …` line, or the curl adapters' two lines. Line 1 is `POST`
-# and the adapter's one label-creating path, under the API root (which may sit
-# below a URL prefix): gitea `…/api/v1/repos/{o}/{r}/labels`, gitlab
-# `…/api/v4/projects/<enc>/labels`, every segment URL-encoded, so no
-# whitespace and no other route. Line 2 is one JSON value, exactly
+# and the adapter's one label-creating path, under the API root: gitea
+# `…/api/v1/repos/{o}/{r}/labels`, gitlab `…/api/v4/projects/<enc>/labels`.
+# The adapter URL-encodes the segments it builds (`seg`), so they hold only
+# unreserved characters and `%`. The API root may sit below FORGE_URL's path
+# prefix, which the adapter prints as configured: each of its segments (`pseg`)
+# may use any character RFC 3986 allows in a path segment (unreserved, `%`,
+# the sub-delimiters, `:` and `@`). Either way no whitespace, no markup and no
+# other route. Line 2 is one JSON value, exactly
 # `{name, color: "#rrggbb", description}`.
 forge_dry_write_ok() {
-  local res="$1" want seg='[[:alnum:]._~%-]+' path_re
+  local res="$1" want path_re
+  local seg='[[:alnum:]._~%-]+' pseg="[[:alnum:]._~%!\$&'()*+,;=:@-]+"
   case "$FORGE" in
     github)
       want="$(printf 'gh label create --color %s --description %q -- %q' "$3" "$4" "$2")"
       [ "$res" = "$want" ]
       return ;;
-    gitea)  path_re="^POST (/$seg)*/api/v1/repos/$seg/$seg/labels\$" ;;
-    gitlab) path_re="^POST (/$seg)*/api/v4/projects/$seg/labels\$" ;;
+    gitea)  path_re="^POST (/$pseg)*/api/v1/repos/$seg/$seg/labels\$" ;;
+    gitlab) path_re="^POST (/$pseg)*/api/v4/projects/$seg/labels\$" ;;
     *)      return 1 ;;
   esac
   case "$res" in

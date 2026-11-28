@@ -15,7 +15,8 @@
 # which no forge write is sent (also asserted on the github forge); the other
 # forge-label cases run without it. On the github graph backend a dry run also
 # sends no taxonomy `gh label create`. A few cases run a copy of the scripts
-# with a stub adapter, to feed `forge_label` output no real adapter prints.
+# with a stub gitea / gitlab adapter, to feed `forge_label` output no real
+# adapter prints.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -246,6 +247,18 @@ run GITLAB_TOKEN=s3cr3t-tok FORGE_DRY_RUN=1 --
 expect "local+gitlab under FORGE_DRY_RUN: exits 0, no POST, each label reported not sent" \
   '[ "$rc" = 0 ] && [ "$(posts)" = 0 ] && grep -qxF "  label: agent-authored (not sent: FORGE_DRY_RUN)" "$tmp/out" && grep -qxF "  label: needs-human (not sent: FORGE_DRY_RUN)" "$tmp/out"'
 
+# --- FORGE_DRY_RUN below a FORGE_URL path prefix: the real adapters' write passes
+# The prefix uses characters a URL path segment may hold beyond the unreserved
+# set (`+`, `@`, `:`); the adapter prints it as configured.
+newrepo dry-gitea-prefix git@gitea.example.com:example/repo.git
+run "${GITEA[@]}" FORGE_URL=https://gitea.example.com/a+b/u@h:1 --
+expect "local+gitea under FORGE_DRY_RUN, FORGE_URL prefix with + @ : exits 0, no POST, each label reported not sent" \
+  '[ "$rc" = 0 ] && grep -q "^GET https://gitea.example.com/a+b/u@h:1/api/v1/repos/example/repo/labels?" "$repo/.shim/curl.log" && [ "$(posts)" = 0 ] && grep -qxF "  label: agent-authored (not sent: FORGE_DRY_RUN)" "$tmp/out" && grep -qxF "  label: needs-human (not sent: FORGE_DRY_RUN)" "$tmp/out"'
+newrepo dry-gitlab-prefix git@gitlab.example.com:example/repo.git
+run GITLAB_TOKEN=s3cr3t-tok FORGE_DRY_RUN=1 FORGE_URL=https://gitlab.example.com/a+b/u@h:1 --
+expect "local+gitlab under FORGE_DRY_RUN, FORGE_URL prefix with + @ : exits 0, no POST, each label reported not sent" \
+  '[ "$rc" = 0 ] && grep -q "^GET https://gitlab.example.com/a+b/u@h:1/api/v4/projects/example%2Frepo/labels?" "$repo/.shim/curl.log" && [ "$(posts)" = 0 ] && grep -qxF "  label: agent-authored (not sent: FORGE_DRY_RUN)" "$tmp/out" && grep -qxF "  label: needs-human (not sent: FORGE_DRY_RUN)" "$tmp/out"'
+
 # --- FORGE_DRY_RUN on the github graph backend: no label-creating call at all ---
 newrepo dry-ghgraph https://github.com/example/repo.git
 run GH_SHIM_MODE=ok FORGE_DRY_RUN=1 -- extra
@@ -258,35 +271,44 @@ expect "github+github under FORGE_DRY_RUN: every taxonomy call is printed, not r
 
 # --- label-ensure output that is not a documented answer ------------------------
 # No shim can make a real adapter print one, so run a copy of the scripts whose
-# gitea adapter answers `label-ensure` as STUB_MODE says: a line that is not
-# JSON (the default), created:true, a dry-run write that is not exactly this
-# label's (another label, extra JSON on the body line, a line 1 that is not the
-# adapter's label path), or a created answer that is not exactly this label's
-# (trailing output, another label's name).
+# gitea and gitlab adapters answer `label-ensure` as STUB_MODE says: a line
+# that is not JSON (the default), created:true, a dry-run write that is not
+# exactly this label's (another label, extra JSON on the body line, a line 1
+# that is not the adapter's label path), or a created answer that is not
+# exactly this label's (trailing output, another label's name). The one stub
+# serves both forges: `$route` is the label path of the adapter it is installed
+# as, `$other` another route of that API. STUB_MODE=prefix prints the
+# documented write below STUB_PREFIX (printf %b, so `\040` is a space).
 mkdir -p "$tmp/stub/backends"
 cp "$here"/../*.sh "$tmp/stub/"; cp -R "$here/../lib" "$tmp/stub/lib"
 cat > "$tmp/stub/backends/forge-gitea.sh" <<'EOF'
 #!/usr/bin/env bash
+case "$0" in
+  *forge-gitlab.sh) route=/api/v4/projects/example%2Frepo/labels other=/api/v4/groups/example/labels ;;
+  *)                route=/api/v1/repos/example/repo/labels other=/api/v1/orgs/someone-else/labels ;;
+esac
 case "$1" in
   whoami) echo stub-bot ;;
   label-ensure)
     case "${STUB_MODE:-garbage}" in
       garbage) echo "<html>502 Bad Gateway</html>" ;;
       created) printf '{"name":"%s","created":true}\n' "$2" ;;
-      other)   printf 'POST /api/v1/repos/example/repo/labels\n{"name":"other","color":"#%s","description":"%s"}\n' "$3" "$4" ;;
+      other)   printf 'POST %s\n{"name":"other","color":"#%s","description":"%s"}\n' "$route" "$3" "$4" ;;
       exists)  printf '{"name":"%s","created":false}\n' "$2" ;;
       trailing) printf '{"name":"%s","created":%s}\n<html>502 Bad Gateway</html>\n' "$2" "${STUB_CREATED:-false}" ;;
       wrongname) printf '{"name":"zzz","created":%s}\n' "${STUB_CREATED:-false}" ;;
-      write)   printf 'POST /api/v1/repos/example/repo/labels\n{"name":"%s","color":"#%s","description":"%s"}\n' "$2" "$3" "$4" ;;
-      prefixed) printf 'POST /api/v1/repos/example/repo/labels\n"<html>502 Bad Gateway</html>" {"name":"%s","color":"#%s","description":"%s"}\n' "$2" "$3" "$4" ;;
-      twice)   printf 'POST /api/v1/repos/example/repo/labels\n{"name":"%s","color":"#%s","description":"%s"} {"name":"%s","color":"#%s","description":"%s"}\n' "$2" "$3" "$4" "$2" "$3" "$4" ;;
+      write)   printf 'POST %s\n{"name":"%s","color":"#%s","description":"%s"}\n' "$route" "$2" "$3" "$4" ;;
+      prefixed) printf 'POST %s\n"<html>502 Bad Gateway</html>" {"name":"%s","color":"#%s","description":"%s"}\n' "$route" "$2" "$3" "$4" ;;
+      twice)   printf 'POST %s\n{"name":"%s","color":"#%s","description":"%s"} {"name":"%s","color":"#%s","description":"%s"}\n' "$route" "$2" "$3" "$4" "$2" "$3" "$4" ;;
       badpath) printf 'POST <html>502 Bad Gateway</html>/labels\n{"name":"%s","color":"#%s","description":"%s"}\n' "$2" "$3" "$4" ;;
-      elsewhere) printf 'POST /api/v1/orgs/someone-else/labels\n{"name":"%s","color":"#%s","description":"%s"}\n' "$2" "$3" "$4" ;;
-      subpath) printf 'POST /git/api/v1/repos/example/repo/labels\n{"name":"%s","color":"#%s","description":"%s"}\n' "$2" "$3" "$4" ;;
+      elsewhere) printf 'POST %s\n{"name":"%s","color":"#%s","description":"%s"}\n' "$other" "$2" "$3" "$4" ;;
+      subpath) printf 'POST /git%s\n{"name":"%s","color":"#%s","description":"%s"}\n' "$route" "$2" "$3" "$4" ;;
+      prefix)  printf 'POST %b%s\n{"name":"%s","color":"#%s","description":"%s"}\n' "${STUB_PREFIX:-}" "$route" "$2" "$3" "$4" ;;
     esac ;;
   *) exit 4 ;;
 esac
 EOF
+cp "$tmp/stub/backends/forge-gitea.sh" "$tmp/stub/backends/forge-gitlab.sh"
 real_init="$init"; init="$tmp/stub/delivery-init.sh"
 newrepo garbled git@gitea.example.com:example/repo.git
 run GRAPH_BACKEND=local FORGE=gitea GITEA_TOKEN=s3cr3t-tok --
@@ -328,6 +350,47 @@ newrepo subpath-dry git@gitea.example.com:example/repo.git
 run GRAPH_BACKEND=local FORGE=gitea GITEA_TOKEN=s3cr3t-tok FORGE_DRY_RUN=1 STUB_MODE=subpath --
 expect "the documented dry-run write below a URL prefix under FORGE_DRY_RUN: exits 0, both labels reported not sent" \
   '[ "$rc" = 0 ] && grep -qxF "  label: agent-authored (not sent: FORGE_DRY_RUN)" "$tmp/out" && grep -qxF "  label: needs-human (not sent: FORGE_DRY_RUN)" "$tmp/out"'
+# A URL prefix may use any character valid in a path segment (RFC 3986 pchar:
+# unreserved, %, sub-delimiters, `:`, `@`), never whitespace or markup.
+PFX="/a+b/u@h:1/x!\$&'(),;=y%20z"
+newrepo prefix-dry git@gitea.example.com:example/repo.git
+run GRAPH_BACKEND=local FORGE=gitea GITEA_TOKEN=s3cr3t-tok FORGE_DRY_RUN=1 STUB_MODE=prefix "STUB_PREFIX=$PFX" --
+expect "the documented dry-run write below a prefix with + @ : and sub-delimiters under FORGE_DRY_RUN: exits 0, both labels reported not sent" \
+  '[ "$rc" = 0 ] && grep -qxF "  label: agent-authored (not sent: FORGE_DRY_RUN)" "$tmp/out" && grep -qxF "  label: needs-human (not sent: FORGE_DRY_RUN)" "$tmp/out"'
+newrepo prefix-space-dry git@gitea.example.com:example/repo.git
+run GRAPH_BACKEND=local FORGE=gitea GITEA_TOKEN=s3cr3t-tok FORGE_DRY_RUN=1 STUB_MODE=prefix 'STUB_PREFIX=/a\040b' --
+expect "a dry-run write below a prefix holding a space under FORGE_DRY_RUN: exits 1 naming the label, never reported as not sent" \
+  '[ "$rc" = 1 ] && grep -qF "ensuring forge label '"'"'agent-authored'"'"' under FORGE_DRY_RUN" "$tmp/out" && ! grep -qF "(not sent" "$tmp/out" && ! grep -qF "label: needs-human" "$tmp/out"'
+newrepo prefix-tab-dry git@gitea.example.com:example/repo.git
+run GRAPH_BACKEND=local FORGE=gitea GITEA_TOKEN=s3cr3t-tok FORGE_DRY_RUN=1 STUB_MODE=prefix 'STUB_PREFIX=/a\011b' --
+expect "a dry-run write below a prefix holding a tab under FORGE_DRY_RUN: exits 1 naming the label, never reported as not sent" \
+  '[ "$rc" = 1 ] && grep -qF "ensuring forge label '"'"'agent-authored'"'"' under FORGE_DRY_RUN" "$tmp/out" && ! grep -qF "(not sent" "$tmp/out" && ! grep -qF "label: needs-human" "$tmp/out"'
+newrepo prefix-markup-dry git@gitea.example.com:example/repo.git
+run GRAPH_BACKEND=local FORGE=gitea GITEA_TOKEN=s3cr3t-tok FORGE_DRY_RUN=1 STUB_MODE=prefix 'STUB_PREFIX=/<b>' --
+expect "a dry-run write below a prefix holding markup under FORGE_DRY_RUN: exits 1 naming the label, never reported as not sent" \
+  '[ "$rc" = 1 ] && grep -qF "ensuring forge label '"'"'agent-authored'"'"' under FORGE_DRY_RUN" "$tmp/out" && ! grep -qF "(not sent" "$tmp/out" && ! grep -qF "label: needs-human" "$tmp/out"'
+# The gitlab branch of the validator, fed by the same stub.
+GITLAB_STUB=(GRAPH_BACKEND=local FORGE=gitlab GITLAB_TOKEN=s3cr3t-tok FORGE_DRY_RUN=1)
+newrepo gl-write-dry git@gitlab.example.com:example/repo.git
+run "${GITLAB_STUB[@]}" STUB_MODE=write --
+expect "gitlab: the documented dry-run write under FORGE_DRY_RUN: exits 0, both labels reported not sent" \
+  '[ "$rc" = 0 ] && grep -qxF "  label: agent-authored (not sent: FORGE_DRY_RUN)" "$tmp/out" && grep -qxF "  label: needs-human (not sent: FORGE_DRY_RUN)" "$tmp/out"'
+newrepo gl-prefix-dry git@gitlab.example.com:example/repo.git
+run "${GITLAB_STUB[@]}" STUB_MODE=prefix "STUB_PREFIX=$PFX" --
+expect "gitlab: the documented dry-run write below a prefix with + @ : and sub-delimiters under FORGE_DRY_RUN: exits 0, both labels reported not sent" \
+  '[ "$rc" = 0 ] && grep -qxF "  label: agent-authored (not sent: FORGE_DRY_RUN)" "$tmp/out" && grep -qxF "  label: needs-human (not sent: FORGE_DRY_RUN)" "$tmp/out"'
+newrepo gl-elsewhere-dry git@gitlab.example.com:example/repo.git
+run "${GITLAB_STUB[@]}" STUB_MODE=elsewhere --
+expect "gitlab: a dry-run write to another route under FORGE_DRY_RUN: exits 1 naming the label, never reported as not sent" \
+  '[ "$rc" = 1 ] && grep -qF "ensuring forge label '"'"'agent-authored'"'"' under FORGE_DRY_RUN" "$tmp/out" && ! grep -qF "(not sent" "$tmp/out" && ! grep -qF "label: needs-human" "$tmp/out"'
+newrepo gl-twice-dry git@gitlab.example.com:example/repo.git
+run "${GITLAB_STUB[@]}" STUB_MODE=twice --
+expect "gitlab: the body of the dry-run write printed twice under FORGE_DRY_RUN: exits 1 naming the label, never reported as not sent" \
+  '[ "$rc" = 1 ] && grep -qF "ensuring forge label '"'"'agent-authored'"'"' under FORGE_DRY_RUN" "$tmp/out" && ! grep -qF "(not sent" "$tmp/out" && ! grep -qF "label: needs-human" "$tmp/out"'
+newrepo gl-prefix-space-dry git@gitlab.example.com:example/repo.git
+run "${GITLAB_STUB[@]}" STUB_MODE=prefix 'STUB_PREFIX=/a\040b' --
+expect "gitlab: a dry-run write below a prefix holding a space under FORGE_DRY_RUN: exits 1 naming the label, never reported as not sent" \
+  '[ "$rc" = 1 ] && grep -qF "ensuring forge label '"'"'agent-authored'"'"' under FORGE_DRY_RUN" "$tmp/out" && ! grep -qF "(not sent" "$tmp/out" && ! grep -qF "label: needs-human" "$tmp/out"'
 newrepo exists-dry git@gitea.example.com:example/repo.git
 run GRAPH_BACKEND=local FORGE=gitea GITEA_TOKEN=s3cr3t-tok FORGE_DRY_RUN=1 STUB_MODE=exists --
 expect "exactly this label's created:false under FORGE_DRY_RUN: exits 0, both labels reported as existing" \
