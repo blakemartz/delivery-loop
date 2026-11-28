@@ -20,7 +20,7 @@ fail() { echo "FAIL - $1" >&2; shift; for l in "$@"; do echo "        $l" >&2; d
 eq() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1" "want: $2" "got:  $3"; fi; }
 # has <name> <haystack> <needle>: fixed-string containment.
 has() {
-  if printf '%s\n' "$2" | grep -qF -- "$3"; then pass "$1"
+  if grep -qF -- "$3" <<<"$2"; then pass "$1"
   else fail "$1" "missing: $3" "in: $2"; fi
 }
 
@@ -158,7 +158,7 @@ for case in 'del(.tasks)|plan: missing field `tasks`' \
   filter="${case%%|*}" want="${case#*|}"
   jq "$filter" "$fx/gc34-size-l.plan.json" >"$tmp/case.plan.json"
   run -- lint "$tmp/case.plan.json"
-  if [ "$rc" = 1 ] && printf '%s\n' "$err" | grep -qF -- "$want"; then pass "schema: $filter -> $want"
+  if [ "$rc" = 1 ] && grep -qF -- "$want" <<<"$err"; then pass "schema: $filter -> $want"
   else fail "schema: $filter -> $want" "rc=$rc" "err: $err"; fi
 done
 
@@ -181,7 +181,7 @@ for case in '.tasks[1].deps[0].via = " \t"|dep `store-schema` has no `via`' \
   filter="${case%%|*}" want="${case#*|}"
   jq "$filter" "$fx/valid.plan.json" >"$tmp/case.plan.json"
   run -- lint "$tmp/case.plan.json"
-  if [ "$rc" = 1 ] && printf '%s\n' "$err" | grep -qF -- "$want"; then pass "blank text: $filter -> $want"
+  if [ "$rc" = 1 ] && grep -qF -- "$want" <<<"$err"; then pass "blank text: $filter -> $want"
   else fail "blank text: $filter -> $want" "rc=$rc" "err: $err"; fi
 done
 jq '.tasks[2].deps += [{"id": "queue", "via": "again"}, {"id": "#42", "via": "x"}]

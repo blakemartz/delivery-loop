@@ -98,7 +98,7 @@ run -- "$scripts/task-queue.sh" --fix
 eq "GC61: task-queue.sh --fix over the GC5 fixture: same stdout" \
   "$(cat "$here/fixtures/ready/gc5-v014.jsonl")" "$out"
 expect "every gh pr list carries an explicit --limit (GC33: v0.1.4's default 30 blinded the reaper)" \
-  '[ "$(log_count "gh pr list")" -gt 0 ] && ! grep "gh pr list" "$st/log" | grep -qv -- "--limit"'
+  '[ "$(log_count "gh pr list")" -gt 0 ] && [ "$(grep "gh pr list" "$st/log" | grep -cv -- "--limit")" = 0 ]'
 
 # The parity board exercises every --fix rule v0.1.4 had: a merged PR into a
 # non-default BASE_BRANCH (H0), blocked <-> ready, a stale agent claim, a stale
@@ -421,7 +421,7 @@ eq "GC75: no record for X or its dependent; the PR-less evidence controls do clo
   '[["52","done"],["53","done"]]' "$(jq -sc 'map([.id, .to])' <<<"$out")"
 run SHIM_GH_VERSION=2.93.0 -- "$graph" list
 expect "GC75 on gh < 2.94: no closedByPullRequestsReferences, no timeline read (one warning)" \
-  '[ "$rc" = 0 ] && ! grep "gh issue list" "$st/log" | tail -n 1 | grep -q closedBy && [ "$(grep -c "native relations ignored" <<<"$err")" = 1 ]'
+  '[ "$rc" = 0 ] && ! grep -q closedBy <<<"$(grep "gh issue list" "$st/log" | tail -n 1)" && [ "$(grep -c "native relations ignored" <<<"$err")" = 1 ]'
 
 # --- the 100-comment cap on the write path ------------------------------------------
 board '[ (i(60; "human claim, pinged at comment 104"; ["task","status:claimed","size:S"]; "x")

@@ -7,7 +7,8 @@
 #
 # This repo dogfoods the delivery-loop plugin it ships, so the gate encodes the
 # package's own invariants: every script parses, the shipped engine stays
-# bash-3.2 clean, every unit test under plugins/delivery-loop/scripts/tests/
+# bash-3.2 clean, no script pipes into a quiet grep (a SIGPIPE flake under
+# pipefail), every unit test under plugins/delivery-loop/scripts/tests/
 # passes (each run under a fresh private TMPDIR it must leave empty), the
 # manifests validate and agree on the version, and no consumer-specific
 # string has leaked into the shipped plugin. Requires the `claude` CLI on PATH.
@@ -15,6 +16,7 @@ set -euo pipefail
 invoked_from="$PWD"   # a relative DL_BASH32 is resolved against this, not the toplevel
 cd "$(git rev-parse --show-toplevel)"
 . scripts/lib/bash32.sh
+. scripts/lib/grepq-lint.sh
 . scripts/lib/private-tmp.sh
 
 # Every test run below gets its own fresh private TMPDIR under gate_tmp and must
@@ -35,6 +37,16 @@ if grep -rnE "$bash4_re" plugins/delivery-loop/scripts/ | grep -vE '^[^:]+:[0-9]
   echo "FAIL: bash-4+ construct in the shipped engine (above); target bash 3.2" >&2
   exit 1
 fi
+
+echo '==> grep -q lint: no pipe into a quiet grep in plugins/delivery-loop/scripts/ or scripts/'
+# Under pipefail a quiet grep that exits at its first match can kill the
+# producer with SIGPIPE and fail the pipeline although the text matched (#123).
+# Capture first, then match the capture (scripts/lib/grepq-lint.sh; self-tested
+# below).
+grepq_lint plugins/delivery-loop/scripts scripts >&2 || {
+  echo "FAIL: pipe into a quiet grep (above, or an unreadable path); capture the output first: out=\$(producer); grep -q PATTERN <<<\"\$out\"" >&2
+  exit 1
+}
 
 # Explicit status, not set -e: private_tmp_run calls this in a `||` context,
 # where set -e is suspended.
@@ -78,9 +90,10 @@ private_tmp_run "$gate_tmp" "unit tests" run_tests || exit 1
 #                                leak check there; a leak fails the gate.
 #                                The jq 1.6 stage below shares this container
 #                                runner (container_suite).
-echo '==> gate self-tests (scripts/tests/{bash32-shim,private-tmp}-test.sh; private TMPDIR, no leaks)'
+echo '==> gate self-tests (scripts/tests/{bash32-shim,private-tmp,grepq-lint}-test.sh; private TMPDIR, no leaks)'
 private_tmp_run "$gate_tmp" "bash32-shim-test" bash scripts/tests/bash32-shim-test.sh || exit 1
 private_tmp_run "$gate_tmp" "private-tmp-test" bash scripts/tests/private-tmp-test.sh || exit 1
+private_tmp_run "$gate_tmp" "grepq-lint-test" bash scripts/tests/grepq-lint-test.sh || exit 1
 
 # container_suite IMAGE LABEL PROVISION — run every unit test inside the local
 # docker image IMAGE (never pulled): the repo and git's common dir (worktrees
@@ -158,7 +171,7 @@ elif command -v docker >/dev/null 2>&1 && docker image inspect "$jq16_image" >/d
     command -v git >/dev/null 2>&1 || { echo "FAIL: no git in the image" >&2; exit 78; }
     case "$(jq --version 2>/dev/null)" in
       jq-1.6*) ;;
-      *) apk list --installed 2>/dev/null | grep -q "^jq-1\.6-" \
+      *) grep -q "^jq-1\.6-" <<<"$(apk list --installed 2>/dev/null)" \
            || { echo "FAIL: the image'"'"'s jq is not 1.6: $(jq --version 2>&1)" >&2; exit 78; } ;;
     esac' || rc=$?
   case "$rc" in

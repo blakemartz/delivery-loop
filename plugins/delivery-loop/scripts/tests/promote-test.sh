@@ -176,7 +176,7 @@ r promote.sh "$S" -- same-promote
 expect "GC49: exits 0" '[ "$rc" = 0 ]'
 eq "GC49: node done" '"done"' "$(field "$S" same-promote .status)"
 expect "GC49: note 'nothing to promote' on the node" \
-  'tail -n 3 "$S/events.jsonl" | grep "\"op\":\"comment\"" | grep -q "nothing to promote"'
+  'grep -q "nothing to promote" <<<"$(tail -n 3 "$S/events.jsonl" | grep "\"op\":\"comment\"")"'
 expect "GC49: no PR (no pr create)" '! log_has "pr create"'
 eq "GC49: no gate run" 0 "$(gate_runs)"
 eq "GC49: stdout result" '"nothing-to-promote"' "$(jq -c .result <<<"$out")"
@@ -191,7 +191,7 @@ eq "GC50: claim released" 'null' "$(field "$S" rel-promote .claim)"
 eq "GC50: back to ready" '"ready"' "$(field "$S" rel-promote .status)"
 expect "GC50: no PR" '! log_has "pr create"'
 expect "GC50: the comment carries the failing output" \
-  'grep "\"op\":\"comment\"" "$S/events.jsonl" | grep "PROMOTE-GATE-RED" | grep -q "boom: the gate is red"'
+  'grep -q "boom: the gate is red" <<<"$(grep "\"op\":\"comment\"" "$S/events.jsonl" | grep "PROMOTE-GATE-RED")"'
 expect "GC50: NOTIFY_ESCALATE_CMD ran" '[ -f "$tmp/notified" ]'
 eq "GC50: the gate ran on a fresh tree of origin/release/x" "$rel_sha -" "$(last_gate | cut -d" " -f2-)"
 expect "GC50: the gate ran outside the checkout" '[ "$(last_gate | cut -d" " -f1)" != "$repo" ]'
@@ -204,7 +204,7 @@ expect "GC51: exits 0" '[ "$rc" = 0 ]'
 expect "GC51: PR head T base P, titled Promote T → P" \
   'log_has "gh pr create --head release/x --base main --title Promote release/x → main --body-file"'
 expect "GC51: the PR is opened with --label agent-authored" \
-  'grep "^gh pr create " "$tmp/shim/log" | grep -q -- "--label agent-authored"'
+  'grep -q -- "--label agent-authored" <<<"$(grep "^gh pr create " "$tmp/shim/log")"'
 expect "GC51: body contains Delivery-Task: <id>" 'grep -qx "Delivery-Task: rel-promote" "$tmp/shim/create-body"'
 expect "GC51: body lists the plan's done tasks only" \
   'grep -q "e1-1: first task" "$tmp/shim/create-body" && ! grep -q stray "$tmp/shim/create-body"'
@@ -383,7 +383,7 @@ eq "patch budget: stdout is the needs-human result, not a rebase" '{"pr":211,"id
 expect "patch budget: stdout carries the reason" '[ -n "$(jq -r ".reason // empty" <<<"$out")" ]'
 eq "patch budget: the node is flagged needs-human" 'true' "$(field "$M" p .needs_human)"
 expect "patch budget: the node carries an escalation comment with the gate output" \
-  'grep "\"op\":\"comment\"" "$M/events.jsonl" | grep "MERGE-NEEDS-HUMAN" | grep -q "conflict-a and conflict-b together"'
+  'grep -q "conflict-a and conflict-b together" <<<"$(grep "\"op\":\"comment\"" "$M/events.jsonl" | grep "MERGE-NEEDS-HUMAN")"'
 expect "patch budget: NOTIFY_ESCALATE_CMD ran" '[ -f "$tmp/notified" ]'
 
 # The base moves while the gate runs: refused, no merge request.

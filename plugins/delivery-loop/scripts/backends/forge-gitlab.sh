@@ -200,7 +200,7 @@ err_msg() {
 die_http() { die "$1 -> HTTP $code: $(err_msg)"; }
 
 # has_hdr <name>: the last response sent header <name> (case-insensitive), even empty.
-has_hdr() { tr -d '\r' < "$tmp/hdr" | grep -qi "^$1:"; }
+has_hdr() { grep -qi "^$1:" <<<"$(tr -d '\r' < "$tmp/hdr")"; }
 
 # hdr <name>: the value of the last response's header <name>, or "".
 hdr() {

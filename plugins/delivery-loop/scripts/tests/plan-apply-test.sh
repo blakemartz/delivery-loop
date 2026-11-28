@@ -59,8 +59,8 @@ ok()   { echo "ok   - $1"; }
 fail() { echo "FAIL - $1" >&2; shift; for l in "$@"; do echo "        $l" >&2; done
          echo "        rc=$rc stdout: $out" >&2; echo "        stderr: $err" >&2; fails=1; }
 eq()  { if [ "$2" = "$3" ]; then ok "$1"; else fail "$1" "want: $2" "got:  $3"; fi; }
-has() { if printf '%s\n' "$2" | grep -qF -- "$3"; then ok "$1"; else fail "$1" "missing: $3"; fi; }
-hasnt() { if printf '%s\n' "$2" | grep -qF -- "$3"; then fail "$1" "unexpected: $3"; else ok "$1"; fi; }
+has() { if grep -qF -- "$3" <<<"$2"; then ok "$1"; else fail "$1" "missing: $3"; fi; }
+hasnt() { if grep -qF -- "$3" <<<"$2"; then fail "$1" "unexpected: $3"; else ok "$1"; fi; }
 
 # fresh_repo [branch…]: a new bare origin holding main (+ the given branches)
 # and a fresh clone at $repo; resets the shim state and logs.

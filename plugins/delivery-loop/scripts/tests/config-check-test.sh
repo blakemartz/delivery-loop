@@ -31,7 +31,7 @@ fails=0
 ok()   { echo "ok   - $1"; }
 fail() { echo "FAIL - $1" >&2; echo "        rc=$rc output: $out" >&2; fails=1; }
 expect_rc() { # name expected-rc [needle-in-output]
-  if [ "$rc" = "$2" ] && { [ -z "${3:-}" ] || printf '%s' "$out" | grep -qF -- "$3"; }; then
+  if [ "$rc" = "$2" ] && { [ -z "${3:-}" ] || grep -qF -- "$3" <<<"$out"; }; then
     ok "$1"
   else
     fail "$1 (want rc=$2${3:+, output containing '$3'})"
@@ -46,7 +46,7 @@ noconf; ARGS=; run
 for kv in GRAPH_BACKEND=github STATE_DIR= LOCK_STALE_SECONDS=120 LIST_LIMIT=5000 \
           FORGE=github FORGE_URL= FORGE_REPO= PLANS_DIR=docs/plans/ \
           TASK_MERGE_METHOD=squash PROMOTE_MERGE_METHOD=merge PROMOTE_GATE_CMD=; do
-  if [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -qxF -- "$kv"; then ok "default $kv"; else fail "default $kv"; fi
+  if [ "$rc" = 0 ] && grep -qxF -- "$kv" <<<"$out"; then ok "default $kv"; else fail "default $kv"; fi
 done
 
 ARGS=--bogus; run

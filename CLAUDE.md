@@ -73,7 +73,7 @@ delivery-loop/
 ```
 
 The repo root also carries the dogfood artifacts (not shipped): `scripts/check.sh`
-(the gate) with its helpers `scripts/lib/{bash32,private-tmp}.sh` and their
+(the gate) with its helpers `scripts/lib/{bash32,private-tmp,grepq-lint}.sh` and their
 self-tests `scripts/tests/`, `.claude/delivery.conf`, `styleguides/`, and the
 specs under `docs/`.
 
@@ -121,7 +121,10 @@ bash scripts/check.sh
 It encodes this package's invariants: every script parses (`bash -n`); a
 **bash-3.2 lint** finds no bash-4+ construct (`declare -A`, `mapfile`,
 `readarray`, `${x,,}`, `${x^^}`, `&>>`, `|&`, `coproc`) under
-`plugins/delivery-loop/scripts/`; **every** `plugins/delivery-loop/scripts/tests/*-test.sh`
+`plugins/delivery-loop/scripts/`; a **grep -q lint** finds no pipe into a quiet
+grep there or under the repo-root `scripts/` (under `pipefail` it fails
+intermittently on SIGPIPE: capture first, then `grep -q … <<<"$out"`);
+**every** `plugins/delivery-loop/scripts/tests/*-test.sh`
 passes, discovered by glob (a new test needs no gate edit), each run under a
 fresh private `TMPDIR` it must leave empty (a leaked temp file fails the gate);
 the gate's own self-tests pass; the plugin manifest validates; **both manifests
