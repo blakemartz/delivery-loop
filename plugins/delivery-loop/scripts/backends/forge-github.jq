@@ -3,12 +3,28 @@
 #
 # Pure: no I/O. Used by backends/forge-github.sh with `-L lib -L backends`.
 #
-#   gh_pr($graph_backend)  — one `gh pr view --json …` object → a §4.2 PR, built
+#   gh_pr($graph_backend; $viewer)
+#                          — one `gh pr view --json …` object → a §4.2 PR, built
 #                            field by field and passed through validate_pr.
-#   gh_reviews             — `gh pr view --json reviews,comments` → [{author, verdict, body, at, commit}]:
+#   gh_trusted($viewer)    — one raw review or comment → bool: its author is
+#                            trusted (§4.2, GC81). True when `authorAssociation`
+#                            is OWNER, MEMBER or COLLABORATOR, when
+#                            `viewerDidAuthor` is true (comments only: gh sends
+#                            it for no review), or when the author's login is
+#                            $viewer, the authenticated account ("" = unknown,
+#                            matches nobody). Anything else is untrusted: a
+#                            missing or null association, CONTRIBUTOR, NONE, a
+#                            deleted author.
+#   gh_reviews($viewer)    — `gh pr view --json reviews,comments` →
+#                            [{author, verdict, body, at, commit, trusted}]:
 #                            every formal review, then every verdict-headed comment
 #                            (forge-verdict.jq). A review with no `state` (null
 #                            or missing) carries no verdict and is left out.
+#                            Untrusted entries are listed, marked `trusted: false`.
+#   gh_reviewed_at_head($viewer)
+#                          — the same object (plus `headRefOid`) → bool: a trusted
+#                            review or comment carries a `Reviewed-Head:` line
+#                            equal to the head (§4.2 `reviewed_at_head`).
 #   gh_verdict_at_head     — the same object (plus `headRefOid`) → the latest of its
 #                            gh_reviews verdicts naming the head, or null (§4.2
 #                            `verdict_at_head`; forge-verdict.jq).
@@ -17,6 +33,8 @@
 #   gh_approved_head_sha   — the same → the head its latest approval names, standing
 #                            or not (a dismissed review included), or null (§4.2
 #                            `approved_head_sha`; forge-verdict.jq).
+#                            Each of the five takes $viewer; without it (the
+#                            0-arity forms, gh_pr/1) the viewer is unknown.
 #   gh_comments            — `gh pr view --json comments` → [{author, body, at, url}]
 #   gh_merged_since($t)    — keep list elements whose `mergedAt` ≥ ISO-8601 $t
 #
@@ -81,18 +99,24 @@ def gh_patch_iteration:
     | capture("^[ \t]*Patch iteration:[ \t]*(?<n>[0-9]+)[ \t]*/[ \t]*[0-9]+").n | tonumber ]
   | max // 0;
 
-# Any review or comment carries a `Reviewed-Head: <sha>` line equal to the head.
-def gh_reviewed_at_head:
-  (.headRefOid // "" | ascii_downcase) as $sha
-  | $sha != ""
-    and any( ((.reviews // [])[], (.comments // [])[]) | .body | _lines[]
-             | capture("^Reviewed-Head:[ \t]*(?<sha>[0-9A-Fa-f]+)[ \t]*$").sha
-             | ascii_downcase;
-             . == $sha);
+# §4.2 trust, from what `gh pr view --json reviews,comments` carries. Fail
+# closed: only the three associations, gh's own `viewerDidAuthor`, or the
+# authenticated login make an author trusted.
+def gh_trusted($viewer):
+  ((.authorAssociation // "") | is_enum(["OWNER", "MEMBER", "COLLABORATOR"]))
+  or .viewerDidAuthor == true
+  or (($viewer // "") != "" and ((.author // {}) | .login? // "") == $viewer);
+
+# A trusted review or comment carries a `Reviewed-Head: <sha>` line equal to the head.
+def gh_reviewed_at_head($viewer):
+  (.headRefOid // "") as $sha
+  | [ ((.reviews // [])[], (.comments // [])[]) | {body: (.body // ""), trusted: gh_trusted($viewer)} ]
+  | reviewed_at_head($sha);
+def gh_reviewed_at_head: gh_reviewed_at_head("");
 
 # A review whose `state` is null or missing carries no verdict: it is ignored
 # rather than indexed into the state map (a null key is a jq error).
-def gh_reviews:
+def gh_reviews($viewer):
   [ (.reviews // [])[]
     | select((.state? // "") != "")
     | { author: (.author | _login),
@@ -101,18 +125,24 @@ def gh_reviews:
                    "PENDING": "pending"}[.state] // (.state | ascii_downcase)),
         body: (.body // ""),
         at: .submittedAt,
-        commit: (.commit.oid // null) } ]
-  + ([ (.comments // [])[] | {author: (.author | _login), body: (.body // ""), at: .createdAt} ]
+        commit: (.commit.oid // null),
+        trusted: gh_trusted($viewer) } ]
+  + ([ (.comments // [])[]
+       | {author: (.author | _login), body: (.body // ""), at: .createdAt, trusted: gh_trusted($viewer)} ]
      | verdict_comments);
+def gh_reviews: gh_reviews("");
 
-# The latest verdict (a formal review that is not dismissed, or a verdict-headed
-# comment) carrying a `Reviewed-Head: <sha>` line equal to the head; an approve
-# there counts only while it is that latest verdict.
-def gh_verdict_at_head: (.headRefOid // "") as $sha | gh_reviews | verdict_at_head($sha);
-def gh_approved_at_head: (.headRefOid // "") as $sha | gh_reviews | approved_at_head($sha);
-def gh_approved_head_sha: (.headRefOid // "") as $sha | gh_reviews | approved_head_sha($sha);
+# The latest trusted verdict (a formal review that is not dismissed, or a
+# verdict-headed comment) carrying a `Reviewed-Head: <sha>` line equal to the
+# head; an approve there counts only while it is that latest verdict.
+def gh_verdict_at_head($viewer): (.headRefOid // "") as $sha | gh_reviews($viewer) | verdict_at_head($sha);
+def gh_approved_at_head($viewer): (.headRefOid // "") as $sha | gh_reviews($viewer) | approved_at_head($sha);
+def gh_approved_head_sha($viewer): (.headRefOid // "") as $sha | gh_reviews($viewer) | approved_head_sha($sha);
+def gh_verdict_at_head: gh_verdict_at_head("");
+def gh_approved_at_head: gh_approved_at_head("");
+def gh_approved_head_sha: gh_approved_head_sha("");
 
-def gh_pr($graph_backend):
+def gh_pr($graph_backend; $viewer):
   ([ (.labels // [])[] | .name ]) as $labels
   | { number: .number,
       url: .url,
@@ -125,13 +155,14 @@ def gh_pr($graph_backend):
       task_id: gh_task_id($graph_backend),
       labels: $labels,
       patch_iteration: gh_patch_iteration,
-      reviewed_at_head: gh_reviewed_at_head,
-      approved_at_head: gh_approved_at_head,
-      verdict_at_head: gh_verdict_at_head,
-      approved_head_sha: gh_approved_head_sha,
+      reviewed_at_head: gh_reviewed_at_head($viewer),
+      approved_at_head: gh_approved_at_head($viewer),
+      verdict_at_head: gh_verdict_at_head($viewer),
+      approved_head_sha: gh_approved_head_sha($viewer),
       agent: ($labels | any(.[]; . == agent_label)),
       author: (.author | _login) }
   | validate_pr;
+def gh_pr($graph_backend): gh_pr($graph_backend; "");
 
 def gh_comments:
   [ (.comments // [])[]

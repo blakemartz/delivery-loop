@@ -37,6 +37,21 @@
 #     whose first non-blank line is a verdict heading
 #     (`^## .*verdict: (APPROVE|REQUEST_CHANGES|COMMENT)`, any case), with
 #     `commit` from its `Reviewed-Head:` trailer (backends/forge-verdict.jq).
+#   - trust (§4.2, GC81): a review or comment counts towards `reviewed_at_head`,
+#     `verdict_at_head`, `approved_at_head` and `approved_head_sha` only when
+#     its author is trusted, and `pr-reviews` marks every entry `trusted`. An
+#     author is trusted when gh reports its `authorAssociation` as OWNER,
+#     MEMBER or COLLABORATOR, or when it is the authenticated account
+#     (`viewerDidAuthor` on a comment; for a review, which carries no such
+#     field, the login of `gh api user`, read once per call). Fail closed: an
+#     entry with no association, or any other one (CONTRIBUTOR, NONE, …), is
+#     untrusted, and when `gh api user` fails (a token that cannot read it, an
+#     outage) the authenticated login is unknown and matches nobody, so the
+#     association and `viewerDidAuthor` alone decide. The association is
+#     GitHub's own: MEMBER is any member of the owning organization and
+#     COLLABORATOR anyone invited to the repository, whatever the role, so on
+#     an organization whose members or outside collaborators may not all push,
+#     they can still post a counted verdict.
 #   - GH_REVIEW_TOKEN (environment only) posts `pr-review` as that identity.
 #   - `pr-create --label L` (repeatable) passes `gh pr create --label L`. gh
 #     resolves every name to a label id before creating, so an unknown label
@@ -103,7 +118,17 @@ raw_view() {
   printf '%s\n' "$raw"
 }
 
-normalize() { fjq -c --arg gb "$GRAPH_BACKEND" 'include "forge-github"; gh_pr($gb)'; }
+# viewer: sets $VIEWER to the authenticated login, once per call ("" when gh
+# cannot tell: nobody is then trusted by login, which fails closed). Call it
+# outside $(…) and pipelines, so the value is kept.
+VIEWER="" viewer_read=""
+viewer() {
+  [ -z "$viewer_read" ] || return 0
+  viewer_read=1
+  VIEWER=$(gh api user 2>/dev/null | jq -r '.login // empty' 2>/dev/null) || VIEWER=""
+}
+
+normalize() { fjq -c --arg gb "$GRAPH_BACKEND" --arg viewer "$VIEWER" 'include "forge-github"; gh_pr($gb; $viewer)'; }
 
 # Refuse a write against a head that has moved (GC30): no request is sent.
 # Prints the PR's head branch name on success.
@@ -212,6 +237,7 @@ op_pr_create() {
 
 op_pr_view() {
   need_n "${1:-}" "pr-view <n>"
+  viewer
   raw_view "$1" | normalize
 }
 
@@ -242,6 +268,7 @@ op_pr_list() {
     cp "$tmp/list.json" "$tmp/sel.json"
   fi
   : > "$tmp/prs.jsonl"
+  viewer
   for n in $(jq -r '.[].number' "$tmp/sel.json"); do
     raw_view "$n" | normalize >> "$tmp/prs.jsonl"
   done
@@ -254,7 +281,9 @@ op_pr_find() {
   local n
   gh pr list --state open --head "$2" --limit "$LIST_LIMIT" --json number > "$tmp/find.json"
   n=$(jq -r 'first(.[].number) // empty' "$tmp/find.json")
-  [ -z "$n" ] || raw_view "$n" | normalize
+  [ -n "$n" ] || return 0
+  viewer
+  raw_view "$n" | normalize
 }
 
 op_pr_review() {
@@ -314,7 +343,9 @@ op_pr_review() {
 
 op_pr_reviews() {
   need_n "${1:-}" "pr-reviews <n>"
-  gh pr view "$1" --json reviews,comments | fjq -c 'include "forge-github"; gh_reviews'
+  viewer
+  gh pr view "$1" --json reviews,comments \
+    | fjq -c --arg viewer "$VIEWER" 'include "forge-github"; gh_reviews($viewer)'
 }
 
 op_pr_comment() {

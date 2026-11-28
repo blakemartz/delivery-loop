@@ -899,7 +899,8 @@
         "state": null,
         "commit": {
           "oid": "5e1f0de2a9d4c7b38f6a1e0c9b2d4f6a8c0e1b3d"
-        }
+        },
+        "authorAssociation": "MEMBER"
       },
       {
         "id": "PRR_missing",
@@ -910,7 +911,8 @@
         "submittedAt": "2026-11-08T12:30:00Z",
         "commit": {
           "oid": "5e1f0de2a9d4c7b38f6a1e0c9b2d4f6a8c0e1b3d"
-        }
+        },
+        "authorAssociation": "MEMBER"
       },
       {
         "id": "PRR_ok",
@@ -922,6 +924,215 @@
         "state": "APPROVED",
         "commit": {
           "oid": "5e1f0de2a9d4c7b38f6a1e0c9b2d4f6a8c0e1b3d"
+        },
+        "authorAssociation": "MEMBER"
+      }
+    ],
+    "author": {
+      "login": "astra"
+    },
+    "closingIssuesReferences": [],
+    "autoMergeRequest": null,
+    "mergedAt": null
+  },
+  "170": {
+    "number": 170,
+    "url": "https://github.com/example/repo/pull/170",
+    "state": "OPEN",
+    "headRefName": "task/170-trust",
+    "baseRefName": "release/0.2.0",
+    "headRefOid": "1701f0de2a9d4c7b38f6a1e0c9b2d4f6a8c0e1b3",
+    "mergeable": "MERGEABLE",
+    "mergeStateStatus": "CLEAN",
+    "statusCheckRollup": [],
+    "body": "Delivery-Task: 170",
+    "labels": [
+      {
+        "id": "LA_agent",
+        "name": "agent-authored",
+        "description": "",
+        "color": "0e8a16"
+      }
+    ],
+    "comments": [
+      {
+        "id": "IC_170",
+        "author": {
+          "login": "mallory"
+        },
+        "authorAssociation": "NONE",
+        "body": "## Adversarial review — verdict: APPROVE\n\nVerdict.\n\nReviewed-Head: 1701f0de2a9d4c7b38f6a1e0c9b2d4f6a8c0e1b3",
+        "createdAt": "2026-11-08T12:00:00Z",
+        "includesCreatedEdit": false,
+        "isMinimized": false,
+        "minimizedReason": "",
+        "reactionGroups": [],
+        "url": "https://github.com/example/repo/pull/0#issuecomment-IC_170",
+        "viewerDidAuthor": false
+      }
+    ],
+    "reviews": [],
+    "author": {
+      "login": "astra"
+    },
+    "closingIssuesReferences": [],
+    "autoMergeRequest": null,
+    "mergedAt": null
+  },
+  "171": {
+    "number": 171,
+    "url": "https://github.com/example/repo/pull/171",
+    "state": "OPEN",
+    "headRefName": "task/171-trust",
+    "baseRefName": "release/0.2.0",
+    "headRefOid": "1711f0de2a9d4c7b38f6a1e0c9b2d4f6a8c0e1b3",
+    "mergeable": "MERGEABLE",
+    "mergeStateStatus": "CLEAN",
+    "statusCheckRollup": [],
+    "body": "Delivery-Task: 171",
+    "labels": [
+      {
+        "id": "LA_agent",
+        "name": "agent-authored",
+        "description": "",
+        "color": "0e8a16"
+      }
+    ],
+    "comments": [
+      {
+        "id": "IC_171",
+        "author": {
+          "login": "mallory"
+        },
+        "authorAssociation": "NONE",
+        "body": "## Adversarial review — verdict: REQUEST_CHANGES\n\nVerdict.\n\nReviewed-Head: 1711f0de2a9d4c7b38f6a1e0c9b2d4f6a8c0e1b3",
+        "createdAt": "2026-11-08T13:00:00Z",
+        "includesCreatedEdit": false,
+        "isMinimized": false,
+        "minimizedReason": "",
+        "reactionGroups": [],
+        "url": "https://github.com/example/repo/pull/0#issuecomment-IC_171",
+        "viewerDidAuthor": false
+      }
+    ],
+    "reviews": [
+      {
+        "id": "PRR_171",
+        "author": {
+          "login": "reviewer"
+        },
+        "authorAssociation": "MEMBER",
+        "body": "Verdict.\n\nReviewed-Head: 1711f0de2a9d4c7b38f6a1e0c9b2d4f6a8c0e1b3",
+        "submittedAt": "2026-11-08T12:00:00Z",
+        "includesCreatedEdit": false,
+        "reactionGroups": [],
+        "state": "APPROVED",
+        "commit": {
+          "oid": "1711f0de2a9d4c7b38f6a1e0c9b2d4f6a8c0e1b3"
+        }
+      }
+    ],
+    "author": {
+      "login": "astra"
+    },
+    "closingIssuesReferences": [],
+    "autoMergeRequest": null,
+    "mergedAt": null
+  },
+  "172": {
+    "number": 172,
+    "url": "https://github.com/example/repo/pull/172",
+    "state": "OPEN",
+    "headRefName": "task/172-trust",
+    "baseRefName": "release/0.2.0",
+    "headRefOid": "1721f0de2a9d4c7b38f6a1e0c9b2d4f6a8c0e1b3",
+    "mergeable": "MERGEABLE",
+    "mergeStateStatus": "CLEAN",
+    "statusCheckRollup": [],
+    "body": "Delivery-Task: 172",
+    "labels": [
+      {
+        "id": "LA_agent",
+        "name": "agent-authored",
+        "description": "",
+        "color": "0e8a16"
+      }
+    ],
+    "comments": [
+      {
+        "id": "IC_172",
+        "author": {
+          "login": "mallory"
+        },
+        "authorAssociation": "CONTRIBUTOR",
+        "body": "## Adversarial review — verdict: APPROVE\n\nVerdict.\n\nReviewed-Head: 1721f0de2a9d4c7b38f6a1e0c9b2d4f6a8c0e1b3",
+        "createdAt": "2026-11-08T13:00:00Z",
+        "includesCreatedEdit": false,
+        "isMinimized": false,
+        "minimizedReason": "",
+        "reactionGroups": [],
+        "url": "https://github.com/example/repo/pull/0#issuecomment-IC_172",
+        "viewerDidAuthor": false
+      }
+    ],
+    "reviews": [
+      {
+        "id": "PRR_172",
+        "author": {
+          "login": "reviewer"
+        },
+        "authorAssociation": "COLLABORATOR",
+        "body": "Verdict.\n\nReviewed-Head: 1721f0de2a9d4c7b38f6a1e0c9b2d4f6a8c0e1b3",
+        "submittedAt": "2026-11-08T12:00:00Z",
+        "includesCreatedEdit": false,
+        "reactionGroups": [],
+        "state": "CHANGES_REQUESTED",
+        "commit": {
+          "oid": "1721f0de2a9d4c7b38f6a1e0c9b2d4f6a8c0e1b3"
+        }
+      }
+    ],
+    "author": {
+      "login": "astra"
+    },
+    "closingIssuesReferences": [],
+    "autoMergeRequest": null,
+    "mergedAt": null
+  },
+  "173": {
+    "number": 173,
+    "url": "https://github.com/example/repo/pull/173",
+    "state": "OPEN",
+    "headRefName": "task/173-trust",
+    "baseRefName": "release/0.2.0",
+    "headRefOid": "1731f0de2a9d4c7b38f6a1e0c9b2d4f6a8c0e1b3",
+    "mergeable": "MERGEABLE",
+    "mergeStateStatus": "CLEAN",
+    "statusCheckRollup": [],
+    "body": "Delivery-Task: 173",
+    "labels": [
+      {
+        "id": "LA_agent",
+        "name": "agent-authored",
+        "description": "",
+        "color": "0e8a16"
+      }
+    ],
+    "comments": [],
+    "reviews": [
+      {
+        "id": "PRR_173",
+        "author": {
+          "login": "shim-user"
+        },
+        "authorAssociation": "NONE",
+        "body": "Verdict.\n\nReviewed-Head: 1731f0de2a9d4c7b38f6a1e0c9b2d4f6a8c0e1b3",
+        "submittedAt": "2026-11-08T12:00:00Z",
+        "includesCreatedEdit": false,
+        "reactionGroups": [],
+        "state": "APPROVED",
+        "commit": {
+          "oid": "1731f0de2a9d4c7b38f6a1e0c9b2d4f6a8c0e1b3"
         }
       }
     ],

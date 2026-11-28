@@ -17,6 +17,8 @@
 #   labels.json    [<Label>]  (GET labels, project + ancestor-group labels)
 #   commits.json   {"<sha>": <Commit>}       (GET repository/commits/:sha; a
 #                  missing sha → 404)
+#   members.json   {"<user id>": <Member>}   (GET members/all/:user_id, direct and
+#                  inherited members; a missing id → 404 Not found)
 # Lists filter `state`, `source_branch` and `updated_after` (updated_at >= T)
 # like the server, are sliced by `per_page`/`page` (per_page clamped to 2, so
 # every fixture list spans pages) and carry pagination headers per SHIM_PAGING:
@@ -36,6 +38,14 @@
 #   fail-note            — POST notes gets a 403.
 #   merge-405 / merge-409 / merge-422 — PUT merge gets that error.
 #   rate-limit-once      — the next request gets a 429 (the switch is consumed).
+#   member-<id>          — GET members/all/<id> answers as the file's one word
+#                          says: `404` (not a member), `403` (the token may not
+#                          read members), `500`, `transport` (curl's own failure:
+#                          no response, exit 7), `reporter` (access_level 20),
+#                          `blocked` (a Developer whose state is blocked) or
+#                          `no-level` (a 200 without access_level).
+#   viewer-id            — GET /user answers with the id in the file (default 7),
+#                          or, when the file says `500`, with a 500.
 set -euo pipefail
 
 : "${SHIM_FX:?}" "${SHIM_STATE:?}"
@@ -112,7 +122,23 @@ if [ -f "$SHIM_STATE/rate-limit-once" ]; then
   err 429 "429 Too Many Requests"
 else
   case "$method $route" in
-    "GET /user") respond 200 '{"id":7,"username":"shim-user","name":"Shim User","state":"active","web_url":"https://gitlab.example.com/shim-user"}' ;;
+    "GET /user")
+      vid=$(cat "$SHIM_STATE/viewer-id" 2>/dev/null || echo 7)
+      if [ "$vid" = 500 ]; then err 500 "500 Internal Server Error"
+      else respond 200 "$(jq -cn --argjson id "$vid" '{id: $id, username: "shim-user", name: "Shim User", state: "active", web_url: "https://gitlab.example.com/shim-user"}')"; fi ;;
+    GET\ members/all/*)
+      uid="${route#members/all/}"
+      obj=$(jq -c --arg k "$uid" '.[$k] // empty' "$SHIM_FX/members.json")
+      case "$(cat "$SHIM_STATE/member-$uid" 2>/dev/null || true)" in
+        404)       err 404 "404 Not found" ;;
+        403)       err 403 "403 Forbidden" ;;
+        500)       err 500 "500 Internal Server Error" ;;
+        transport) echo "curl: (7) Failed to connect to gitlab.example.com port 443" >&2; exit 7 ;;
+        reporter)  respond 200 "$(jq -c '.access_level = 20' <<<"$obj")" ;;
+        blocked)   respond 200 "$(jq -c '.state = "blocked"' <<<"$obj")" ;;
+        no-level)  respond 200 "$(jq -c 'del(.access_level)' <<<"$obj")" ;;
+        *) if [ -n "$obj" ]; then respond 200 "$obj"; else err 404 "404 Not found"; fi ;;
+      esac ;;
     "GET labels") page "$(cat "$SHIM_FX/labels.json")" ;;
     "POST labels")
       respond 201 "$(jq -c '{id: 777, name: .name, color: .color, description: .description, is_project_label: true}' <<<"$data")" ;;

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for forge.sh + backends/forge-github.sh (docs/delivery_graph_spec.md §7,
 # §4.2–§4.3): golden cases GC28 (github), GC29, GC30, GC32, GC33 (`task_id`),
-# GC46, GC57, GC58, GC63 and GC67 (github), plus a smoke test of every other
+# GC46, GC57, GC58, GC63, GC67 (github) and GC81 (github: verdicts count only
+# from trusted authors), plus a smoke test of every other
 # §7.1 op and forge.sh's start-up config check.
 #
 # Offline: a recording gh shim (fixtures/forge-github/gh-shim.sh) and a no-op
@@ -97,8 +98,8 @@ at_head() { # <name> <reviews json> <comments json> <want "reviewed approved">
   expect "GC28: $1 -> reviewed/approved at head: $want" '[ "$got" = "$want" ]'
 }
 # rv <state> <body> / cm <body>: one formal review / one comment; `\n` in <body> is a newline.
-rv() { jq -cn --arg s "$1" --arg b "$(printf '%b' "$2")" '[{state: $s, body: $b, author: {login: "r"}, submittedAt: "2026-11-08T15:00:00Z", commit: {oid: "x"}}]'; }
-cm() { jq -cn --arg b "$(printf '%b' "$1")" '[{body: $b, author: {login: "r"}, createdAt: "2026-11-08T15:00:00Z"}]'; }
+rv() { jq -cn --arg s "$1" --arg b "$(printf '%b' "$2")" '[{state: $s, body: $b, author: {login: "r"}, authorAssociation: "MEMBER", submittedAt: "2026-11-08T15:00:00Z", commit: {oid: "x"}}]'; }
+cm() { jq -cn --arg b "$(printf '%b' "$1")" '[{body: $b, author: {login: "r"}, authorAssociation: "MEMBER", createdAt: "2026-11-08T15:00:00Z"}]'; }
 at_head "no verdict" '[]' '[]' "false false"
 at_head "a formal APPROVED review at the head" "$(rv APPROVED "ok\n\nReviewed-Head: $H")" '[]' "true true"
 at_head "a formal CHANGES_REQUESTED review at the head" "$(rv CHANGES_REQUESTED "no\n\nReviewed-Head: $H")" '[]' "true false"
@@ -109,9 +110,9 @@ at_head "an APPROVE-headed comment at the head" '[]' "$(cm "## Adversarial revie
 at_head "a REQUEST_CHANGES-headed comment at the head" '[]' "$(cm "## Adversarial review — verdict: REQUEST_CHANGES\n\nno\n\nReviewed-Head: $H")" "true false"
 # A review with a null or missing `state` carries no verdict: ignored, no jq error.
 at_head "a review with a null state at the head" \
-  "$(jq -cn --arg h "$H" '[{state: null, body: "ok\n\nReviewed-Head: \($h)", author: {login: "r"}}]')" '[]' "true false"
+  "$(jq -cn --arg h "$H" '[{state: null, body: "ok\n\nReviewed-Head: \($h)", author: {login: "r"}, authorAssociation: "MEMBER"}]')" '[]' "true false"
 at_head "a review with no state field at the head" \
-  "$(jq -cn --arg h "$H" '[{body: "ok\n\nReviewed-Head: \($h)", author: {login: "r"}}]')" '[]' "true false"
+  "$(jq -cn --arg h "$H" '[{body: "ok\n\nReviewed-Head: \($h)", author: {login: "r"}, authorAssociation: "MEMBER"}]')" '[]' "true false"
 at_head "a COMMENT-headed comment at the head" '[]' "$(cm "## Adversarial review — verdict: COMMENT\n\nhm\n\nReviewed-Head: $H")" "true false"
 at_head "a plain comment (no verdict heading) carrying the trailer" '[]' "$(cm "LGTM, verdict: APPROVE\n\nReviewed-Head: $H")" "true false"
 at_head "an APPROVE-headed comment at an older head" '[]' "$(cm "## Adversarial review — verdict: APPROVE\n\nok\n\nReviewed-Head: $O")" "false false"
@@ -134,9 +135,9 @@ head_verdict() { # <name> <reviews json> <comments json> <want "verdict approved
 }
 # rvt <state> <verdict head> <hh:mm> / cmt <VERDICT> <verdict head> <hh:mm>: one
 # formal review / one verdict comment, timed; an empty <hh:mm> leaves it undated.
-rvt() { jq -cn --arg s "$1" --arg h "$2" --arg t "$3" '[{state: $s, body: "body\n\nReviewed-Head: \($h)", author: {login: "r"},
+rvt() { jq -cn --arg s "$1" --arg h "$2" --arg t "$3" '[{state: $s, body: "body\n\nReviewed-Head: \($h)", author: {login: "r"}, authorAssociation: "MEMBER",
           submittedAt: (if $t == "" then null else "2026-11-08T\($t):00Z" end), commit: {oid: "x"}}]'; }
-cmt() { jq -cn --arg v "$1" --arg h "$2" --arg t "$3" '[{body: "## Adversarial review — verdict: \($v)\n\nReviewed-Head: \($h)", author: {login: "r"},
+cmt() { jq -cn --arg v "$1" --arg h "$2" --arg t "$3" '[{body: "## Adversarial review — verdict: \($v)\n\nReviewed-Head: \($h)", author: {login: "r"}, authorAssociation: "MEMBER",
           createdAt: (if $t == "" then null else "2026-11-08T\($t):00Z" end)}]'; }
 # both <json array> <json array>: the two concatenated.
 both() { jq -cn --argjson a "$1" --argjson b "$2" '$a + $b'; }
@@ -188,13 +189,66 @@ head_verdict "approved at the head, and later at another one (the head returned 
 head_verdict "approves at two heads, the one at the head superseded by a comment verdict: the approved head is the latest approve's" \
   "$(both "$(rvt APPROVED "$H" 15:00)" "$(rvt APPROVED "$O" 16:00)")" "$(cmt COMMENT "$H" 17:00)" "comment false $O"
 head_verdict "fractional seconds order two verdicts of one second" '[]' \
-  "$(jq -cn --arg h "$H" '[{body: "## Review — verdict: REQUEST_CHANGES\n\nReviewed-Head: \($h)", author: {login: "r"}, createdAt: "2026-11-08T15:00:00.900Z"},
-                           {body: "## Review — verdict: APPROVE\n\nReviewed-Head: \($h)", author: {login: "r"}, createdAt: "2026-11-08T15:00:00.100Z"}]')" \
+  "$(jq -cn --arg h "$H" '[{body: "## Review — verdict: REQUEST_CHANGES\n\nReviewed-Head: \($h)", author: {login: "r"}, authorAssociation: "MEMBER", createdAt: "2026-11-08T15:00:00.900Z"},
+                           {body: "## Review — verdict: APPROVE\n\nReviewed-Head: \($h)", author: {login: "r"}, authorAssociation: "MEMBER", createdAt: "2026-11-08T15:00:00.100Z"}]')" \
   "request-changes false $H"
 head_verdict "an offset timestamp is compared as an instant" '[]' \
-  "$(jq -cn --arg h "$H" '[{body: "## Review — verdict: APPROVE\n\nReviewed-Head: \($h)", author: {login: "r"}, createdAt: "2026-11-08T15:30:00Z"},
-                           {body: "## Review — verdict: REQUEST_CHANGES\n\nReviewed-Head: \($h)", author: {login: "r"}, createdAt: "2026-11-08T17:00:00+02:00"}]')" \
+  "$(jq -cn --arg h "$H" '[{body: "## Review — verdict: APPROVE\n\nReviewed-Head: \($h)", author: {login: "r"}, authorAssociation: "MEMBER", createdAt: "2026-11-08T15:30:00Z"},
+                           {body: "## Review — verdict: REQUEST_CHANGES\n\nReviewed-Head: \($h)", author: {login: "r"}, authorAssociation: "MEMBER", createdAt: "2026-11-08T17:00:00+02:00"}]')" \
   "approve true $H"
+
+# --- GC81: a verdict counts only from a trusted author (§4.2) -----------------
+# Trusted on github: authorAssociation OWNER, MEMBER or COLLABORATOR, or the
+# authenticated account (viewerDidAuthor on a comment, else its login). Every
+# other entry is ignored by all four head fields, and still listed.
+trust() { # <name> <reviews json> <comments json> <viewer login> <want "reviewed verdict approved approved-head">
+  got=$(jq -r -L "$here/../lib" -L "$here/../backends" --arg h "$H" --argjson r "$2" --argjson c "$3" --arg v "$4" \
+    'include "forge-github"; {headRefOid: $h, reviews: $r, comments: $c}
+     | "\(gh_reviewed_at_head($v)) \(gh_verdict_at_head($v)) \(gh_approved_at_head($v)) \(gh_approved_head_sha($v))"' <<<null)
+  rc=0; out="$got"; err=""; want="$5"
+  expect "GC81: $1 -> reviewed, verdict/approved at head, approved head: $want" '[ "$got" = "$want" ]'
+}
+# by <association|-> <entries json>: those entries, written by login x with
+# that authorAssociation (`-`: the field is absent).
+by() { jq -c --arg a "$1" 'map(.author.login = "x" | if $a == "-" then del(.authorAssociation) else .authorAssociation = $a end)' <<<"$2"; }
+none='false null false null'
+for a in NONE CONTRIBUTOR FIRST_TIME_CONTRIBUTOR FIRST_TIMER MANNEQUIN owner ""; do
+  trust "an APPROVE-headed comment at the head by association '$a'" '[]' "$(by "$a" "$(cmt APPROVE "$H" 15:00)")" "" "$none"
+  trust "a formal APPROVED review at the head by association '$a'" "$(by "$a" "$(rvt APPROVED "$H" 15:00)")" '[]' "" "$none"
+done
+trust "an APPROVE-headed comment with no authorAssociation field (fail closed)" '[]' "$(by - "$(cmt APPROVE "$H" 15:00)")" "" "$none"
+trust "a formal APPROVED review with a null authorAssociation (fail closed)" \
+  "$(jq -c '.[0].authorAssociation = null' <<<"$(rvt APPROVED "$H" 15:00)")" '[]' "" "$none"
+for a in OWNER MEMBER COLLABORATOR; do
+  trust "an APPROVE-headed comment at the head by association $a" '[]' "$(by "$a" "$(cmt APPROVE "$H" 15:00)")" "" "true approve true $H"
+  trust "a formal CHANGES_REQUESTED review at the head by association $a" "$(by "$a" "$(rvt CHANGES_REQUESTED "$H" 15:00)")" '[]' "" "true request-changes false null"
+done
+trust "an untrusted REQUEST_CHANGES-headed comment at the head sets no verdict" '[]' "$(by NONE "$(cmt REQUEST_CHANGES "$H" 15:00)")" "" "$none"
+trust "an untrusted formal CHANGES_REQUESTED review at the head sets no verdict" "$(by NONE "$(rvt CHANGES_REQUESTED "$H" 15:00)")" '[]' "" "$none"
+trust "an untrusted plain comment carrying the trailer is not a review of the head" '[]' \
+  "$(jq -cn --arg h "$H" '[{body: "LGTM\n\nReviewed-Head: \($h)", author: {login: "x"}, authorAssociation: "NONE", createdAt: "2026-11-08T15:00:00Z"}]')" "" "$none"
+trust "a trusted approve, then an untrusted request-changes at the same head: the approve stands" \
+  "$(rvt APPROVED "$H" 15:00)" "$(by NONE "$(cmt REQUEST_CHANGES "$H" 16:00)")" "" "true approve true $H"
+trust "a trusted request-changes, then an untrusted approve at the same head: the request-changes stands" \
+  "$(rvt CHANGES_REQUESTED "$H" 15:00)" "$(by NONE "$(cmt APPROVE "$H" 16:00)")" "" "true request-changes false null"
+trust "a trusted approve at an older head, an untrusted approve at the head: the approved head is the older one" \
+  "$(rvt APPROVED "$O" 15:00)" "$(by NONE "$(cmt APPROVE "$H" 16:00)")" "" "false null false $O"
+trust "an untrusted approve at an older head is no approval of any head" \
+  "$(by NONE "$(rvt APPROVED "$O" 15:00)")" '[]' "" "false null false null"
+trust "an untrusted dismissed approve at the head does not keep the head approved" \
+  "$(both "$(rvt APPROVED "$O" 15:00)" "$(by NONE "$(rvt DISMISSED "$H" 16:00)")")" '[]' "" "false null false $O"
+# The authenticated account is trusted whatever its association.
+trust "a comment gh marks viewerDidAuthor, association NONE" '[]' \
+  "$(jq -c '.[0].viewerDidAuthor = true' <<<"$(by NONE "$(cmt APPROVE "$H" 15:00)")")" "" "true approve true $H"
+trust "a formal review by the authenticated login, association NONE" "$(by NONE "$(rvt APPROVED "$H" 15:00)")" '[]' x "true approve true $H"
+trust "the same review when the authenticated login is another one" "$(by NONE "$(rvt APPROVED "$H" 15:00)")" '[]' y "$none"
+trust "the same review when the authenticated login is unknown" "$(by NONE "$(rvt APPROVED "$H" 15:00)")" '[]' "" "$none"
+trust "a deleted author (null) never matches the authenticated login" \
+  "$(jq -c '.[0].author = null' <<<"$(by NONE "$(rvt APPROVED "$H" 15:00)")")" '[]' ghost "$none"
+got=$(jq -c -L "$here/../lib" -L "$here/../backends" --argjson r "$(by NONE "$(rvt APPROVED "$H" 15:00)")" --argjson c "$(cmt APPROVE "$H" 16:00)" \
+  'include "forge-github"; {reviews: $r, comments: $c} | gh_reviews("") | map([.author, .verdict, .trusted])' <<<null)
+rc=0; out="$got"; err=""
+expect "GC81: pr-reviews lists an untrusted verdict, marked trusted:false" '[ "$got" = "[[\"x\",\"approve\",false],[\"r\",\"approve\",true]]" ]'
 
 # --- GC33 / GC46: task_id linkage precedence (§4.3) ---------------------------
 reset
@@ -407,7 +461,7 @@ expect "pr-find --head -> that open PR" '[ "$rc" = 0 ] && jq_true '\''.number ==
 run -- pr-find --head no-such-branch
 expect "pr-find --head with no PR -> empty, exit 0" '[ "$rc" = 0 ] && [ -z "$out" ]'
 run -- pr-reviews 101
-expect "pr-reviews -> [{author, verdict, body, at, commit}]" '[ "$rc" = 0 ] && jq_true "map(.verdict) == [\"request-changes\", \"approve\"] and .[1].commit == \"$(sha 101)\" and (.[0] | keys) == [\"at\",\"author\",\"body\",\"commit\",\"verdict\"]"'
+expect "pr-reviews -> [{author, verdict, body, at, commit, trusted}]" '[ "$rc" = 0 ] && jq_true "map(.verdict) == [\"request-changes\", \"approve\"] and .[1].commit == \"$(sha 101)\" and (.[0] | keys) == [\"at\",\"author\",\"body\",\"commit\",\"trusted\",\"verdict\"] and all(.[]; .trusted == true)"'
 # PR 160 carries a review whose `state` is null, one with no `state` field, and
 # a formal APPROVED one at its head: the first two are ignored, never a jq error.
 reset
@@ -479,6 +533,42 @@ run FORGE=gitlab -- pr-view 101
 expect "invalid config (FORGE=gitlab, no token) -> exit 1, no forge call" '[ "$rc" = 1 ] && [ ! -s "$tmp/state/log" ] && grep -qF GITLAB_TOKEN <<<"$err"'
 run GRAPH_BACKEND=github FORGE=gitea GITEA_TOKEN=x -- whoami
 expect "GRAPH_BACKEND=github with FORGE=gitea -> exit 1, no forge call" '[ "$rc" = 1 ] && [ ! -s "$tmp/state/log" ]'
+
+# --- GC81: trust through the adapter (gh shim) --------------------------------
+# 170: an APPROVE comment at the head by a NONE author. 171: a MEMBER's formal
+# approve, then a NONE author's REQUEST_CHANGES comment. 172: a COLLABORATOR's
+# formal request-changes, then a CONTRIBUTOR's APPROVE comment. 173: a formal
+# approve by the authenticated login (shim-user), association NONE.
+heads() { jq -c '[.reviewed_at_head, .verdict_at_head, .approved_at_head, .approved_head_sha]' <<<"$out"; }
+reset
+run -- pr-view 170
+expect "GC81: an untrusted APPROVE at the head -> not reviewed, not approved at head" \
+  '[ "$rc" = 0 ] && [ "$(heads)" = "[false,null,false,null]" ]'
+expect "GC81: the authenticated login is read once" '[ "$(log_count "gh api user")" = 1 ]'
+run -- pr-reviews 170
+expect "GC81: pr-reviews still lists it, marked trusted:false" \
+  '[ "$rc" = 0 ] && jq_true "length == 1 and .[0].author == \"mallory\" and .[0].verdict == \"approve\" and .[0].trusted == false and .[0].commit == \"$(sha 170)\""'
+run -- pr-view 171
+expect "GC81: an untrusted REQUEST_CHANGES after a trusted approve -> still approved at head" \
+  '[ "$rc" = 0 ] && [ "$(heads)" = "[true,\"approve\",true,\"$(sha 171)\"]" ]'
+run -- pr-view 172
+expect "GC81: a trusted REQUEST_CHANGES, then an untrusted approve -> verdict_at_head request-changes" \
+  '[ "$rc" = 0 ] && [ "$(heads)" = "[true,\"request-changes\",false,null]" ]'
+run -- pr-reviews 172
+expect "GC81: pr-reviews marks each entry" '[ "$rc" = 0 ] && jq_true "map([.author, .trusted]) == [[\"reviewer\", true], [\"mallory\", false]]"'
+run -- pr-view 173
+expect "GC81: a formal approve by the authenticated login (no trusted association) counts" \
+  '[ "$rc" = 0 ] && [ "$(heads)" = "[true,\"approve\",true,\"$(sha 173)\"]" ]'
+reset
+touch "$tmp/state/fail-api-user"
+run -- pr-view 173
+expect "GC81: the authenticated login unreadable -> that review is untrusted (fail closed), exit 0" \
+  '[ "$rc" = 0 ] && [ "$(heads)" = "[false,null,false,null]" ]'
+run -- pr-view 171
+expect "GC81: ... while an association still decides" '[ "$rc" = 0 ] && jq_true ".approved_at_head == true"'
+reset
+run -- pr-list
+expect "GC81: pr-list reads the authenticated login once for the whole list" '[ "$rc" = 0 ] && [ "$(log_count "gh api user")" = 1 ]'
 
 if [ "$fails" -ne 0 ]; then
   echo "forge-github tests FAILED" >&2

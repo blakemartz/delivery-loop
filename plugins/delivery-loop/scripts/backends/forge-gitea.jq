@@ -3,27 +3,39 @@
 #
 # Pure: no I/O. Used by backends/forge-gitea.sh with `-L lib -L backends`.
 #
-#   gt_pr($graph_backend)  — {pr, status, comments, reviews} → a §4.2 PR, built
-#                            field by field and passed through validate_pr. `pr` is
-#                            one PullRequest, `statuses` every CommitStatus of its
-#                            head (all pages), `comments`/`reviews` the issue
-#                            comments and PullReviews.
+#   gt_pr($graph_backend)  — {pr, statuses, comments, reviews, trusted} → a §4.2 PR,
+#                            built field by field and passed through validate_pr.
+#                            `pr` is one PullRequest, `statuses` every CommitStatus
+#                            of its head (all pages), `comments`/`reviews` the issue
+#                            comments and PullReviews, `trusted` the logins the
+#                            adapter found trusted (§4.2, GC81; absent = none).
 #   gt_mergeable_unsettled — an open PullRequest whose `mergeable` is not `true`
 #                            (false, or absent/null), so a re-poll can change it.
 #   gt_checks              — [CommitStatus] (every page) → success|pending|failure|none.
-#   gt_reviews($comments)  — [PullReview] → [{author, verdict, body, at, commit}]:
-#                            every review, then every verdict-headed issue comment
-#                            of $comments ([Comment]; forge-verdict.jq).
+#   gt_reviews($comments; $trusted)
+#                          — [PullReview] → [{author, verdict, body, at, commit,
+#                            trusted}]: every review, then every verdict-headed
+#                            issue comment of $comments ([Comment];
+#                            forge-verdict.jq). `trusted` is true when the
+#                            entry's author has a login listed in $trusted
+#                            ([login]); gt_reviews($comments) trusts nobody.
+#   gt_trust_candidates($comments)
+#                          — [PullReview] → [login], unique: the authors whose
+#                            trust can matter (every review's, and those of the
+#                            comments that are verdict-headed or carry a
+#                            `Reviewed-Head:` line). An author without a
+#                            non-empty `login` is left out, so it is never
+#                            looked up and stays untrusted.
 #   gt_comments            — [Comment] → [{author, body, at, url}]
 #   gt_older_than($t)      — a list page holds a PR updated before ISO-8601 $t
 #                            (the stop rule of the `--since` merged feed).
 #   gt_merged              — keep merged PRs (`merged == true`).
 #   gt_merged_since($t)    — keep PRs merged at or after ISO-8601 $t.
 #
-# The §4.3 linkage precedence, `patch_iteration`, `reviewed_at_head` and the
+# The §4.3 linkage precedence, `patch_iteration` and the
 # ISO-8601 parser are forge-neutral rules: they are reused from forge-github.jq
 # (fed github-named fields) rather than restated, so the two adapters cannot drift.
-# `verdict_at_head`, `approved_at_head` and `approved_head_sha` are
+# `reviewed_at_head`, `verdict_at_head`, `approved_at_head` and `approved_head_sha` are
 # forge-verdict.jq's rules over this adapter's `gt_reviews`.
 include "pr";
 include "shape";
@@ -67,8 +79,15 @@ def gt_checks:
     elif all($s[]; . == "success" or . == "warning" or . == "skipped") then "success"
     else "pending" end;
 
+# Input: a raw user object. True when its login is one of $trusted. Fail closed:
+# a missing user or login, or a $trusted that is not a list, is untrusted.
+def _gt_trusted($trusted):
+  (if type == "object" then .login else null end) as $u
+  | ($u | type) == "string" and $u != ""
+    and ($trusted | type) == "array" and any($trusted[]; . == $u);
+
 # A dismissed review is reported as `dismissed`, as github's DISMISSED state is.
-def gt_reviews($comments):
+def gt_reviews($comments; $trusted):
   [ .[]
     | { author: (.user | _gt_login),
         verdict: (if .dismissed == true then "dismissed"
@@ -78,15 +97,27 @@ def gt_reviews($comments):
                        // (.state // "" | ascii_downcase) end),
         body: (.body // ""),
         at: .submitted_at,
-        commit: (.commit_id // null) } ]
-  + ([ ($comments // [])[] | {author: (.user | _gt_login), body: (.body // ""), at: .created_at} ]
+        commit: (.commit_id // null),
+        trusted: (.user | _gt_trusted($trusted)) } ]
+  + ([ ($comments // [])[]
+       | {author: (.user | _gt_login), body: (.body // ""), at: .created_at,
+          trusted: (.user | _gt_trusted($trusted))} ]
      | verdict_comments);
-def gt_reviews: gt_reviews([]);
+def gt_reviews($comments): gt_reviews($comments; []);
+def gt_reviews: gt_reviews([]; []);
+
+def gt_trust_candidates($comments):
+  [ ( .[] | .user ),
+    ( ($comments // [])[] | select((.body // "") | names_verdict_or_head) | .user )
+    | select(type == "object") | .login
+    | select(type == "string" and . != "") ]
+  | unique;
 
 def gt_pr($graph_backend):
   .pr as $p
   | (.comments // []) as $comments
   | (.reviews // []) as $reviews
+  | (.trusted // []) as $trusted
   | ([ ($p.labels // [])[] | .name ]) as $labels
   | { number: $p.number,
       url: $p.html_url,
@@ -99,10 +130,11 @@ def gt_pr($graph_backend):
       task_id: ({body: ($p.body // ""), headRefName: ($p.head.ref // "")} | gh_task_id($graph_backend)),
       labels: $labels,
       patch_iteration: ({comments: $comments} | gh_patch_iteration),
-      reviewed_at_head: ({headRefOid: $p.head.sha, reviews: $reviews, comments: $comments} | gh_reviewed_at_head),
-      approved_at_head: ($reviews | gt_reviews($comments) | approved_at_head($p.head.sha)),
-      verdict_at_head: ($reviews | gt_reviews($comments) | verdict_at_head($p.head.sha)),
-      approved_head_sha: ($reviews | gt_reviews($comments) | approved_head_sha($p.head.sha)),
+      reviewed_at_head: ([ ($reviews[], $comments[]) | {body: (.body // ""), trusted: (.user | _gt_trusted($trusted))} ]
+                         | reviewed_at_head($p.head.sha)),
+      approved_at_head: ($reviews | gt_reviews($comments; $trusted) | approved_at_head($p.head.sha)),
+      verdict_at_head: ($reviews | gt_reviews($comments; $trusted) | verdict_at_head($p.head.sha)),
+      approved_head_sha: ($reviews | gt_reviews($comments; $trusted) | approved_head_sha($p.head.sha)),
       agent: ($labels | any(.[]; . == agent_label)),
       author: ($p.user | _gt_login) }
   | validate_pr;

@@ -14,17 +14,35 @@
 # It also holds the one rule for which verdict stands at a head (§4.2), applied
 # by every adapter to its own `pr-reviews` list.
 #
+# Trust (§4.2, §7.3; GC81). Anyone who may comment can write a verdict-headed
+# comment with a `Reviewed-Head:` trailer, so a verdict counts only when its
+# author is trusted. Each adapter decides that from what its forge exposes and
+# marks every entry `trusted: true|false`; the rules here read nothing but that
+# mark. They fail closed: only a literal `true` is trusted, so an entry whose
+# mark is false, null or missing never sets `reviewed_at_head`,
+# `verdict_at_head`, `approved_at_head` or `approved_head_sha`.
+#
 #   verdict_heading            — the canonical heading prefix `pr-review` adds.
 #   heading_verdict            — one line → approve|request-changes|comment|null.
 #   body_verdict               — a body → the verdict its first non-blank line names, or null.
 #   body_reviewed_head         — a body → the sha of its first `Reviewed-Head:` line, or null.
-#   verdict_comments           — [{author, body, at}] → [{author, verdict, body, at, commit}],
+#   verdict_comments           — [{author, body, at, trusted}] →
+#                                [{author, verdict, body, at, commit, trusted}],
 #                                keeping only the verdict-headed comments.
+#   is_trusted                 — one entry → true only when its `trusted` is `true`.
+#   names_verdict_or_head      — a body → true when it could bear on a head: it is
+#                                verdict-headed or carries a `Reviewed-Head:` line.
+#                                The curl adapters look up the trust of such
+#                                bodies' authors only.
+#   reviewed_at_head($sha)     — [{body, trusted, …}] (reviews and comments alike,
+#                                verdicts or not) → true when a **trusted** entry
+#                                carries a `Reviewed-Head:` line equal to $sha
+#                                (§4.2 `reviewed_at_head`).
 #   verdict_time               — a timestamp → epoch seconds (fractions kept), or null
 #                                when it is not ISO-8601.
-#   verdict_at_head($sha)      — a `pr-reviews` list ([{verdict, body, at, …}]) →
+#   verdict_at_head($sha)      — a `pr-reviews` list ([{verdict, body, at, trusted, …}]) →
 #                                approve|request-changes|comment|null: the verdict of
-#                                the **latest** entry naming $sha (§4.2
+#                                the **latest trusted** entry naming $sha (§4.2
 #                                `verdict_at_head`). An entry names $sha when its body
 #                                carries a `Reviewed-Head:` line equal to it; only
 #                                approve, request-changes and comment entries are
@@ -46,7 +64,8 @@
 #                                sha). Otherwise the head the latest approval names
 #                                (its last `Reviewed-Head:` line, lower-cased; $sha
 #                                itself when it names $sha), or null when no approval
-#                                names a head (§4.2 `approved_head_sha`). This says
+#                                names a head (§4.2 `approved_head_sha`). Only
+#                                trusted entries are approvals. This says
 #                                which head was approved last, not whether that
 #                                approval stands, so an approval here is an approve
 #                                verdict, superseded or not, or a `dismissed` entry (a
@@ -95,7 +114,12 @@ def verdict_comments:
     | (.body // "") as $b
     | ($b | body_verdict) as $v
     | select($v != null)
-    | { author: .author, verdict: $v, body: $b, at: .at, commit: ($b | body_reviewed_head) } ];
+    | { author: .author, verdict: $v, body: $b, at: .at, commit: ($b | body_reviewed_head),
+        trusted: (.trusted == true) } ];
+
+def is_trusted: .trusted == true;
+
+def names_verdict_or_head: body_verdict != null or body_reviewed_head != null;
 
 def verdict_time: if is_iso8601 then iso_epoch else null end;
 
@@ -103,6 +127,10 @@ def verdict_time: if is_iso8601 then iso_epoch else null end;
 def _reviewed_heads:
   [ .body | _verdict_lines[]
     | capture("^Reviewed-Head:[ \t]*(?<sha>[0-9A-Fa-f]+)[ \t]*$").sha | ascii_downcase ];
+
+def reviewed_at_head($sha):
+  ($sha // "" | ascii_downcase) as $head
+  | $head != "" and any(.[] | select(is_trusted) | _reviewed_heads[]; . == $head);
 
 # Input: one entry. Null for anything that is not a standing verdict (dismissed,
 # pending, …); otherwise its rank among verdicts of one instant.
@@ -116,7 +144,7 @@ def _verdict_order:
 def verdict_at_head($sha):
   ($sha // "" | ascii_downcase) as $head
   | if $head == "" then null
-    else [ .[] | select(_verdict_rank != null and any(_reviewed_heads[]; . == $head)) ]
+    else [ .[] | select(is_trusted and _verdict_rank != null and any(_reviewed_heads[]; . == $head)) ]
          | max_by(_verdict_order) | .verdict? end;
 
 def approved_at_head($sha): verdict_at_head($sha) == "approve";
@@ -132,7 +160,7 @@ def _was_approval:
 def approved_head_sha($sha):
   ($sha // "" | ascii_downcase) as $head
   | if approved_at_head($sha) then $sha
-    else [ .[] | select(_was_approval)
+    else [ .[] | select(is_trusted and _was_approval)
            | {heads: _reviewed_heads, t: (.at | verdict_time)}
            | select(.heads | length > 0)
            | .at_head = any(.heads[]; . == $head) ]

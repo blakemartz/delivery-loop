@@ -105,6 +105,26 @@
 #     then every issue comment whose first non-blank line is a verdict heading
 #     (`^## .*verdict: (APPROVE|REQUEST_CHANGES|COMMENT)`, any case), with
 #     `commit` from its `Reviewed-Head:` trailer (backends/forge-verdict.jq).
+#   - trust (§4.2, GC81): a review or comment counts towards
+#     `reviewed_at_head`, `verdict_at_head`, `approved_at_head` and
+#     `approved_head_sha` only when its author is trusted, and `pr-reviews`
+#     marks every entry `trusted`. An author is trusted when it is the
+#     authenticated user (GET /user, once per call, matched by login) or has
+#     write access to the repository: GET /collaborators/{login}/permission
+#     answering 200 with `permission` `write`, `admin` or `owner`. Each author
+#     is looked up once per call, and only the authors of reviews and of
+#     comments that are verdict-headed or carry a `Reviewed-Head:` line.
+#     Fail closed: an author with no login, a 404 (no such user), a 403, or a
+#     200 naming any other permission (`read`, `none`, absent) is untrusted.
+#     That route answers 403 unless the token's user is a site admin, an admin
+#     of the repository, or the user asked about (src: GetRepoPermissions), so
+#     with a token that only has write access every author but the
+#     authenticated user is untrusted (a note on stderr, once per call): the
+#     loop's token needs repository admin for another account's verdicts to
+#     count. A read that fails outright (network/TLS error, any other status,
+#     on the lookup or on GET /user) fails the call (exit 1): a momentary error
+#     is never taken for "nobody is trusted", which would send an approved
+#     task back to review.
 #   - a post (`pr-comment`, the comment-form `pr-review`) reports `posted:true`
 #     only on a 2xx; anything else exits 1 with no JSON.
 #   - the merge field is sent as `Do` (Forgejo's spelling; Gitea decodes it
@@ -356,6 +376,58 @@ settle() {
   done
 }
 
+# --- trust (§4.2, GC81) ---------------------------------------------------------
+# load_viewer: sets $viewer_login to the authenticated user's login, once per
+# call. A failed or login-less GET /user fails the call.
+viewer_login=""
+load_viewer() {
+  [ -z "$viewer_login" ] || return 0
+  api GET "/user"
+  ok2xx || die_http "GET /user"
+  viewer_login=$(jq -r 'if (.login | type) == "string" then .login else empty end' "$tmp/resp" 2>/dev/null) || viewer_login=""
+  [ -n "$viewer_login" ] || die "GET /user: the response carries no login"
+}
+
+# trusted_authors <reviews-file> <comments-file> <out-file>: write the logins, as
+# a JSON array, of the trusted authors among those whose trust can matter
+# (gt_trust_candidates): the authenticated user, and everyone whose repository
+# permission reads write, admin or owner. One lookup per login per call
+# ($tmp/trust.json holds every answer so far). Fail closed on an answer that
+# does not establish write access (404, 403, another permission); any other
+# failure fails the call.
+perms_unreadable=""
+trusted_authors() {
+  local login v
+  [ -f "$tmp/trust.json" ] || echo '{}' > "$tmp/trust.json"
+  fjq -c --slurpfile c "$2" 'include "forge-gitea"; gt_trust_candidates($c[0])' "$1" > "$tmp/candidates.json"
+  jq -r '.[] | select(test("[\\n\\r]") | not)' "$tmp/candidates.json" > "$tmp/candidates.txt"
+  while IFS= read -r login <&3; do
+    [ -n "$login" ] || continue
+    [ "$(jq -r --arg l "$login" 'has($l)' "$tmp/trust.json")" = false ] || continue
+    load_viewer
+    v=false
+    if [ "$login" = "$viewer_login" ]; then
+      v=true
+    else
+      api GET "$RP/collaborators/$(jq -rn --arg s "$login" '$s | @uri')/permission"
+      if ok2xx; then
+        if jq -e '.permission == "write" or .permission == "admin" or .permission == "owner"' "$tmp/resp" >/dev/null 2>&1; then v=true; fi
+      elif [ "$code" = 404 ]; then
+        :
+      elif [ "$code" = 403 ]; then
+        if [ -z "$perms_unreadable" ]; then
+          perms_unreadable=1
+          echo "forge-gitea: repository permissions of other users are not readable with this token (HTTP 403: $(err_msg)); verdicts by anyone but the authenticated user are untrusted (the lookup needs repository admin)" >&2
+        fi
+      else
+        die_http "GET permission of '$login' on $FORGE_REPO"
+      fi
+    fi
+    jq -c --arg l "$login" --argjson v "$v" '.[$l] = $v' "$tmp/trust.json" > "$tmp/trust.n" && mv "$tmp/trust.n" "$tmp/trust.json"
+  done 3< "$tmp/candidates.txt"
+  jq -c --slurpfile t "$tmp/trust.json" 'map(select($t[0][.] == true))' "$tmp/candidates.json" > "$3"
+}
+
 # hydrate <pr-file>: print the §4.2 PR for the PullRequest in <pr-file>.
 hydrate() {
   local f="$1" n sha
@@ -373,9 +445,11 @@ hydrate() {
   ok2xx || die_http "GET comments of pull #$n"
   cp "$tmp/resp" "$tmp/h-comments.json"
   paged "$RP/pulls/$n/reviews" "$tmp/h-reviews.json"
+  trusted_authors "$tmp/h-reviews.json" "$tmp/h-comments.json" "$tmp/h-trusted.json"
   jq -n --slurpfile pr "$f" --slurpfile st "$tmp/h-statuses.json" \
         --slurpfile cm "$tmp/h-comments.json" --slurpfile rv "$tmp/h-reviews.json" \
-        '{pr: $pr[0], statuses: $st[0], comments: $cm[0], reviews: $rv[0]}' \
+        --slurpfile tr "$tmp/h-trusted.json" \
+        '{pr: $pr[0], statuses: $st[0], comments: $cm[0], reviews: $rv[0], trusted: $tr[0]}' \
     | fjq -c --arg gb "$GRAPH_BACKEND" 'include "forge-gitea"; gt_pr($gb)'
 }
 
@@ -611,7 +685,9 @@ op_pr_reviews() {
   api GET "$RP/issues/$1/comments"
   ok2xx || die_http "GET comments of #$1"
   cp "$tmp/resp" "$tmp/comments.json"
-  fjq -c --slurpfile c "$tmp/comments.json" 'include "forge-gitea"; gt_reviews($c[0])' "$tmp/reviews.json"
+  trusted_authors "$tmp/reviews.json" "$tmp/comments.json" "$tmp/trusted.json"
+  fjq -c --slurpfile c "$tmp/comments.json" --slurpfile t "$tmp/trusted.json" \
+    'include "forge-gitea"; gt_reviews($c[0]; $t[0])' "$tmp/reviews.json"
 }
 
 op_pr_comment() {

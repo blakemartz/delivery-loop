@@ -301,7 +301,28 @@ keeps the PR from being planned for a merge, and `tick-merge.sh` re-runs
 `GATE_CMD` on the merged result (base + head) in a fresh worktree before merging,
 so two PRs green alone but red together are caught. A red or conflicting merged
 result becomes a rebase action, or a `needs-human` escalation at the patch
-budget. Promotion PRs are never auto-merged. Without the flag, your merge cadence
+budget. Promotion PRs are never auto-merged.
+
+**Caveat: with `--auto-merge`, an approve verdict on the PR is what merges it.**
+The loop's verdicts can be plain comments (single-account mode), and anyone who
+may comment can write one. So a verdict counts only from a **trusted author**:
+the account the loop runs as, or one with write access to the repository
+(github: author association OWNER, MEMBER or COLLABORATOR; gitlab: a project
+member with at least the Developer role; gitea/forgejo: repository permission
+write or above). A verdict by anyone else is ignored (`pr-reviews` lists it
+with `trusted: false`), and its PR is simply reviewed. Before enabling the
+flag, check who that leaves trusted on your forge:
+- **github:** MEMBER is every member of the owning organization and
+  COLLABORATOR everyone invited to the repository, whatever their role. If some
+  of them should not be able to approve a merge, do not run `--auto-merge`
+  there, or protect the target branch on the forge.
+- **gitea/forgejo:** the forge lets only a repository admin read another
+  user's permission. With a token that has less, only the loop's own account
+  is trusted (the adapter says so on stderr), so a separate reviewer account's
+  verdicts are ignored until the loop's token has repository admin.
+- **gitlab:** a token that may not read the project's members has the same
+  effect: only the loop's own account is trusted.
+Where trust cannot be determined, the verdict does not count. Without the flag, your merge cadence
 is the throttle exactly as above.
 
 Dependency chains compound this: a dependent can't even become ready until you
@@ -459,6 +480,7 @@ Kept here so they don't get re-learned:
 | An `approved` task went back to `in-review` (`fix: transition <id> approved -> in-review: PR #<n> head moved to <sha7> since its approval`, or `… PR #<n> has no approve verdict at its current head <sha7>`), or a tick lists `PR #<n> (<id>) is approved, but no approve verdict stands at its head <sha7>: awaiting reconcile` and `tick-merge` refuses it | No approve verdict covers the head that would merge. `head moved`: a commit reached the PR after its approval (a push, or the loop's own rebase onto the target branch). `no approve verdict at its current head`: the approval was recorded with no verdict naming that head, or the approve there was superseded by a later comment verdict, dismissed, or (GitLab) revoked | Nothing: the next tick's reconcile sends the task back to `in-review`, and the tick then dispatches a fresh review of that head (`review PR #<n>`) when no verdict stands there: no verdict at the head, a dismissed review, a revoked approval. The task does not wait and is not flagged `needs-human`; it merges once an approve stands at its head. (A later comment verdict at the head is the `REVIEW-NEEDS-HUMAN` row below.) To merge it yourself anyway, merge the PR on the forge |
 | An `in-review` or `approved` task went to `changes-requested` on its own (`fix: transition <id> <from> -> changes-requested: PR #<n> has a request-changes verdict at its head <sha7>`) | The latest verdict at the PR's head is a request-changes and no transition followed it: the reviewer stopped before recording it, or the verdict landed on an already approved PR (the latest verdict at a head wins, so the approve no longer counts) | Nothing: the next tick dispatches `patch-task`. If the request-changes was a mistake, withdrawing it is not enough: a `changes-requested` task is patched whatever verdict stands at its head, and nothing moves it back. Dismiss that review on the forge (a comment-form verdict: delete the comment) so reconcile does not repeat the move, then return the task by hand with `graph.sh transition <id> in-review`; the next tick reviews the head again. If an earlier approve then stands at the head, the next reconcile records it (`in-review` → `approved`) |
 | An `in-review` task went to `approved` on its own (`fix: transition <id> in-review -> approved: PR #<n> has an approve verdict at its head <sha7>`), or a tick lists `PR #<n> (<id>) is reviewed at head <sha7>: awaiting its verdict transition` | The latest verdict at the head of every open agent PR of the task is an approve and no transition followed it: the reviewer stopped before recording it | Nothing: the next tick's reconcile records the approval, and the PR then merges (`--auto-merge`) or is listed as awaiting your merge. `NOTIFY_APPROVE_CMD` is not run for an approval reconcile records. If the task has a second open agent PR that is not approved at its head, it stays `in-review`: close that PR, or have it reviewed |
+| A verdict was posted on the PR, but the tick keeps reviewing it (`in review, no verdict at head <sha7>`), or an approved PR never merges (`… no approve verdict stands at its head`) | The verdict's author is not trusted, so it does not count: `forge.sh pr-reviews <n>` shows it with `trusted: false` | Give the reviewer account write access (gitlab: Developer or above; gitea/forgejo: also make the loop's token a repository admin's, §10.3), or have a trusted account review. A verdict by an outsider is ignored on purpose (§6) |
 | `REVIEW-NEEDS-HUMAN: …` on a task (`fix: flag <id> in-review -> in-review: REVIEW-NEEDS-HUMAN: PR #<n> has only a comment verdict at its head <sha7>. …`), or a tick lists `PR #<n> (<id>) has only a comment verdict at its head <sha7>: awaiting a human (reconcile flags it needs-human)` | The latest verdict at the PR's head is a plain comment verdict, which decides nothing. The loop does not review that head again (it would only add another comment verdict, every tick): reconcile flags the task `needs-human` once and comments why | Settle the review: post an approve or request-changes verdict at that head (`forge.sh pr-review <pr> approve\|request-changes --sha <head_sha>`; the next reconcile records it as `approved` or `changes-requested`), or push a new head (it is reviewed afresh). Then `graph.sh flag <id> needs-human off`. Clearing the flag while the comment verdict is still the latest at the head flags the task again |
 | Task stays `approved` after its PR merged | A merge whose report was interrupted (§7) | Nothing: the next tick's reconcile closes it |
 | Task's PR merged into a release branch, task still open | Human-authored PR (no `agent-authored` label) | Close the task by hand, or label the PR `agent-authored` and reconcile |
@@ -596,6 +618,12 @@ so the forge accepts formal approve/request-changes reviews instead of the
 single-account comment form (§7). Everything else still runs as the main
 account. Export it only in the session that runs reviewers if you want the
 implementer and reviewer identities kept apart.
+
+The reviewer account must be a **trusted author** (§6): give it write access to
+the repository (gitlab: at least the Developer role), or its verdicts are
+listed with `trusted: false` and count for nothing. On gitea/forgejo the main
+account's token must also be a repository admin's, since only an admin may read
+another user's permission there.
 
 ## 11. Release-branch workflow and promotion
 

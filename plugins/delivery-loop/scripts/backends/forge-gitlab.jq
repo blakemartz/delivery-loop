@@ -3,32 +3,43 @@
 #
 # Pure: no I/O. Used by backends/forge-gitlab.sh with `-L lib -L backends`.
 #
-#   gl_pr($graph_backend)  — {mr, notes, merge_parents} → a §4.2 PR, built field by field and
+#   gl_pr($graph_backend)  — {mr, notes, merge_parents, trusted} → a §4.2 PR, built field by field and
 #                            passed through validate_pr. `mr` is one single-MR GET
 #                            (the only response carrying `head_pipeline`), `notes`
 #                            every note of it (all pages), `merge_parents` the
 #                            `parent_ids` of a `/merge` head_pipeline's commit
-#                            (absent/null when not read).
+#                            (absent/null when not read), `trusted` the usernames
+#                            the adapter found trusted (§4.2, GC81; absent = none).
 #   gl_mergeable_computing — an open MR whose `detailed_merge_status` is still being
 #                            computed (or absent), so a re-poll can help.
 #   gl_mergeable           — detailed_merge_status → clean|conflicting|blocked|unknown.
 #   gl_checks($parents)    — a single-MR GET → success|pending|failure|none.
 #                            $parents: the `parent_ids` of a merged-results
 #                            pipeline's commit, or null when not read.
-#   gl_reviews($approvals) — [Note] (system notes included) → [{author, verdict,
-#                            body, at, commit}]: every approval of $approvals
-#                            (GET …/approvals), then every verdict-headed,
+#   gl_reviews($approvals; $trusted)
+#                          — [Note] (system notes included) → [{author, verdict,
+#                            body, at, commit, trusted}]: every approval of
+#                            $approvals (GET …/approvals), then every verdict-headed,
 #                            non-system note (forge-verdict.jq). An APPROVE note
 #                            whose author revoked the approval afterwards is
-#                            reported as `dismissed`.
+#                            reported as `dismissed`. `trusted` is true when the
+#                            entry's author has a username listed in $trusted
+#                            ([username]); gl_reviews($approvals) trusts nobody.
+#   gl_trust_candidates($approvals)
+#                          — [Note] → [{id, username}], unique: the authors whose
+#                            trust can matter (those of $approvals, and of the
+#                            non-system notes that are verdict-headed or carry a
+#                            `Reviewed-Head:` line). An author without a numeric
+#                            `id` and a non-empty `username` is left out, so it
+#                            is never looked up and stays untrusted.
 #   gl_comments($web_url)  — [Note] → [{author, body, at, url}], system notes dropped.
 #   gl_merged_since($t)    — keep MRs merged at or after ISO-8601 $t.
 #   gl_unified_diff        — [MR diff] (GET …/diffs) → a unified diff text.
 #
-# The §4.3 linkage precedence, `patch_iteration`, `reviewed_at_head` and the
+# The §4.3 linkage precedence, `patch_iteration` and the
 # ISO-8601 parser are forge-neutral rules: they are reused from forge-github.jq
 # (fed github-named fields) rather than restated, so the adapters cannot drift.
-# `verdict_at_head`, `approved_at_head` and `approved_head_sha` are
+# `reviewed_at_head`, `verdict_at_head`, `approved_at_head` and `approved_head_sha` are
 # forge-verdict.jq's rules over the MR's verdict notes (`gl_reviews`): an
 # approval itself has no body, so the APPROVE-headed note that `pr-review
 # approve` always posts is what ties it to a head.
@@ -119,23 +130,43 @@ def _gl_revoked($revocations):
   | (.at | verdict_time) as $t
   | any($revocations[]; .author == $who and ($t == null or .at == null or .at >= $t));
 
+# Input: a raw user object (a note's `author`, an approval's `user`). True when
+# its username is one of $trusted. Fail closed: a missing user or username, or a
+# $trusted that is not a list, is untrusted.
+def _gl_trusted($trusted):
+  (if type == "object" then .username else null end) as $u
+  | ($u | type) == "string" and $u != ""
+    and ($trusted | type) == "array" and any($trusted[]; . == $u);
+
 # Approvals first, then every verdict-headed, non-system note (the shared
 # forge-verdict rule: `verdict` from the heading, `commit` from the trailer).
-def gl_reviews($approvals):
+def gl_reviews($approvals; $trusted):
   gl_revocations as $revocations
   | [ ($approvals.approved_by // [])[]
       | { author: (.user | _gl_login), verdict: "approve", body: "",
-          at: (.approved_at // null), commit: null } ]
-    + ([ _gl_human_notes[] | {author: (.author | _gl_login), body: (.body // ""), at: .created_at} ]
+          at: (.approved_at // null), commit: null, trusted: (.user | _gl_trusted($trusted)) } ]
+    + ([ _gl_human_notes[]
+         | {author: (.author | _gl_login), body: (.body // ""), at: .created_at,
+            trusted: (.author | _gl_trusted($trusted))} ]
        | verdict_comments
        | map(if .verdict == "approve" and _gl_revoked($revocations) then .verdict = "dismissed" else . end));
+def gl_reviews($approvals): gl_reviews($approvals; []);
+
+def gl_trust_candidates($approvals):
+  [ ( ($approvals.approved_by // [])[] | .user ),
+    ( _gl_human_notes[] | select((.body // "") | names_verdict_or_head) | .author )
+    | select(type == "object")
+    | select((.id | type) == "number" and (.username | type) == "string" and .username != "")
+    | {id, username} ]
+  | unique;
 
 def gl_pr($graph_backend):
   .mr as $m
   | (.merge_parents // null) as $parents
   | (.notes // []) as $all_notes
   | ($all_notes | _gl_human_notes) as $notes
-  | ($all_notes | gl_reviews(null)) as $reviews
+  | (.trusted // []) as $trusted
+  | ($all_notes | gl_reviews(null; $trusted)) as $reviews
   | ([ ($m.labels // [])[] | if type == "object" then .name else . end ]) as $labels
   | { number: $m.iid,
       url: $m.web_url,
@@ -148,7 +179,8 @@ def gl_pr($graph_backend):
       task_id: ({body: ($m.description // ""), headRefName: ($m.source_branch // "")} | gh_task_id($graph_backend)),
       labels: $labels,
       patch_iteration: ({comments: $notes} | gh_patch_iteration),
-      reviewed_at_head: ({headRefOid: $m.sha, reviews: [], comments: $notes} | gh_reviewed_at_head),
+      reviewed_at_head: ([ $notes[] | {body: (.body // ""), trusted: (.author | _gl_trusted($trusted))} ]
+                         | reviewed_at_head($m.sha)),
       approved_at_head: ($reviews | approved_at_head($m.sha)),
       verdict_at_head: ($reviews | verdict_at_head($m.sha)),
       approved_head_sha: ($reviews | approved_head_sha($m.sha)),

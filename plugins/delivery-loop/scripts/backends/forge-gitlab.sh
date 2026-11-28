@@ -94,6 +94,22 @@
 #     rule of backends/forge-verdict.jq). An APPROVE note whose author revoked
 #     the approval afterwards (the `unapproved this merge request` system note)
 #     is listed as `dismissed`, so it no longer approves its head.
+#   - trust (§4.2, GC81): a note counts towards `reviewed_at_head`,
+#     `verdict_at_head`, `approved_at_head` and `approved_head_sha` only when
+#     its author is trusted, and `pr-reviews` marks every entry `trusted`. An
+#     author is trusted when it is the authenticated user (GET /user, once per
+#     call, matched by id) or a project member, direct or inherited, with at
+#     least the Developer role: GET …/members/all/:user_id answering 200 with
+#     `access_level` >= 30 and, when the answer carries a `state`, `active`.
+#     Each author is looked up once per call, and only the authors of approvals
+#     and of notes that are verdict-headed or carry a `Reviewed-Head:` line.
+#     Fail closed: an author with no numeric id or no username, a 404 (not a
+#     member), a 401 or 403 (this token may not read the members: a note on
+#     stderr, once per call), or a 200 without a numeric `access_level` is
+#     untrusted. A read that fails outright (network/TLS error, any other
+#     status, on the member lookup or on GET /user) fails the call (exit 1): a
+#     momentary error is never taken for "nobody is trusted", which would send
+#     an approved task back to review.
 #   - notes carry no URL; it is `<web_url>#note_<id>`, the MR page anchor.
 #   - `pr-merge` PUTs …/merge `{squash, should_remove_source_branch, sha}` (405
 #     cannot merge, 409 sha mismatch, 422 merge failed: each exits 1 at once),
@@ -302,6 +318,61 @@ merge_parents() {
   fi
 }
 
+# --- trust (§4.2, GC81) ---------------------------------------------------------
+# load_viewer: sets $viewer_id to the authenticated user's id, once per call. A
+# failed or id-less GET /user fails the call.
+viewer_id=""
+load_viewer() {
+  [ -z "$viewer_id" ] || return 0
+  api GET "/user"
+  ok2xx || die_http "GET /user"
+  viewer_id=$(jq -r 'if (.id | type) == "number" then .id else empty end' "$tmp/resp" 2>/dev/null) || viewer_id=""
+  case "$viewer_id" in ''|*[!0-9]*) die "GET /user: the response carries no numeric id" ;; esac
+}
+
+# member_trusted <user id>: exit 0 when that user is a project member (direct or
+# inherited) with at least the Developer role, else 1. One lookup per user per
+# call ($tmp/member-<id>). Fail closed on an answer that does not establish the
+# role (404, 401/403, no numeric access_level); any other failure fails the call.
+members_unreadable=""
+member_trusted() {
+  local id="$1" f="$tmp/member-$1" v=no
+  if [ ! -f "$f" ]; then
+    api GET "$P/members/all/$id"
+    if ok2xx; then
+      if jq -e '(.access_level | type) == "number" and .access_level >= 30
+                and ((has("state") | not) or .state == "active")' "$tmp/resp" >/dev/null 2>&1; then v=yes; fi
+    elif [ "$code" = 404 ]; then
+      :
+    elif [ "$code" = 401 ] || [ "$code" = 403 ]; then
+      if [ -z "$members_unreadable" ]; then
+        members_unreadable=1
+        echo "forge-gitlab: project members are not readable with this token (HTTP $code: $(err_msg)); verdicts by anyone but the authenticated user are untrusted" >&2
+      fi
+    else
+      die_http "GET member $id of $FORGE_REPO"
+    fi
+    echo "$v" > "$f"
+  fi
+  [ "$(cat "$f")" = yes ]
+}
+
+# trusted_authors <notes-file> <approvals-file> <out-file>: write the usernames,
+# as a JSON array, of the trusted authors among those whose trust can matter
+# (gl_trust_candidates): the authenticated user and every Developer+ member.
+trusted_authors() {
+  local id ids=""
+  fjq -c --slurpfile a "$2" 'include "forge-gitlab"; gl_trust_candidates($a[0])' "$1" > "$tmp/candidates.json"
+  for id in $(jq -r '.[].id' "$tmp/candidates.json"); do
+    case "$id" in ''|*[!0-9]*) continue ;; esac
+    load_viewer
+    if [ "$id" = "$viewer_id" ] || member_trusted "$id"; then ids="$ids $id"; fi
+  done
+  jq -c --arg ids "$ids" '($ids | split(" ") | map(select(. != ""))) as $ok
+                          | map(select((.id | tostring) as $i | any($ok[]; . == $i)) | .username) | unique' \
+    "$tmp/candidates.json" > "$3"
+}
+
 # view <iid>: print the §4.2 PR for MR <iid> (single GET, re-poll, every note).
 view() {
   get_mr "$1" "$tmp/mr.json"
@@ -309,8 +380,11 @@ view() {
   [ -n "$(jq -r '.sha // empty' "$tmp/mr.json")" ] || die "merge request !$1 has no sha"
   merge_parents "$tmp/mr.json" "$tmp/parents.json"
   paged "$P/merge_requests/$1/notes?sort=asc&order_by=created_at" "$tmp/notes.json"
+  echo null > "$tmp/no-approvals.json"
+  trusted_authors "$tmp/notes.json" "$tmp/no-approvals.json" "$tmp/trusted.json"
   jq -n --slurpfile mr "$tmp/mr.json" --slurpfile nt "$tmp/notes.json" --slurpfile pa "$tmp/parents.json" \
-        '{mr: $mr[0], notes: $nt[0], merge_parents: $pa[0]}' \
+        --slurpfile tr "$tmp/trusted.json" \
+        '{mr: $mr[0], notes: $nt[0], merge_parents: $pa[0], trusted: $tr[0]}' \
     | fjq -c --arg gb "$GRAPH_BACKEND" 'include "forge-gitlab"; gl_pr($gb)'
 }
 
@@ -538,7 +612,9 @@ op_pr_reviews() {
   ok2xx || die_http "GET approvals of !$1"
   cp "$tmp/resp" "$tmp/approvals.json"
   paged "$P/merge_requests/$1/notes?sort=asc&order_by=created_at" "$tmp/notes.json"
-  fjq -c --slurpfile a "$tmp/approvals.json" 'include "forge-gitlab"; gl_reviews($a[0])' "$tmp/notes.json"
+  trusted_authors "$tmp/notes.json" "$tmp/approvals.json" "$tmp/trusted.json"
+  fjq -c --slurpfile a "$tmp/approvals.json" --slurpfile t "$tmp/trusted.json" \
+    'include "forge-gitlab"; gl_reviews($a[0]; $t[0])' "$tmp/notes.json"
 }
 
 op_pr_comment() {
