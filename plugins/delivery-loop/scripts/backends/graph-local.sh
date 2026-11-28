@@ -40,7 +40,13 @@
 #                                 cleared, status := to (journal `reclaim`,
 #                                 GC24); ping: a human claim not yet pinged gets
 #                                 a `comment` event whose body is the reason
-#                                 (STALE-CLAIM-PING…, so pinged_at derives).
+#                                 (STALE-CLAIM-PING…, so pinged_at derives);
+#                                 flag (rule 12): a node not yet needs_human
+#                                 gets needs_human := true (journal
+#                                 `transition`, body `needs-human on`, as
+#                                 `flag` writes) and a `comment` event whose
+#                                 body is the reason (REVIEW-NEEDS-HUMAN: …),
+#                                 in one write; the status is kept.
 #   journal <id> [n]              the node's last n (default 10) journal events,
 #                                 one JSON object per line (`graph.sh show <id>
 #                                 --events` prints them, §6.3). A reader: no lock.
@@ -781,9 +787,10 @@ GL_RECORD='
   then error("record: unexpected field(s) \(keys - ["op", "id", "from", "to", "reason", "updated_at", "pr"] | join(", "))")
   elif ([.op, .id, .from, .to, .reason, .updated_at] | all(str) | not)
   then error("record: op, id, from, to, reason and updated_at must be non-empty strings")
-  elif (.op as $op | ["transition", "reclaim", "ping"] | index($op)) == null
-  then error("record: unknown op \(.op | tojson) (transition|reclaim|ping)")
+  elif (.op as $op | ["transition", "reclaim", "ping", "flag"] | index($op)) == null
+  then error("record: unknown op \(.op | tojson) (transition|reclaim|ping|flag)")
   elif .op == "ping" and .from != .to then error("record: a ping moves nothing (from must equal to)")
+  elif .op == "flag" and .from != .to then error("record: a flag moves nothing (from must equal to)")
   elif (.pr | . == null or type == "number" | not) then error("record: pr must be null or a number")
   else . end'
 
@@ -819,8 +826,9 @@ gl_do_reconcile() {
        | .status == $r.from and .updated_at == $r.updated_at
          and (if $r.op == "reclaim" then (.claim // {}).by == "agent"
               elif $r.op == "ping" then (.claim // {}).by == "human"
+              elif $r.op == "flag" then .needs_human == false
               else true end)' <<<"$old" > /dev/null; then
-    echo "graph-local: stale record: '$id' is no longer $from at $(jq -r .updated_at "$rf") with the claim the plan saw (now $(jq -r '"\(.status) at \(.updated_at)"' <<<"$old")); nothing written" >&2
+    echo "graph-local: stale record: '$id' is no longer $from at $(jq -r .updated_at "$rf") with the claim and flag the plan saw (now $(jq -r '"\(.status) at \(.updated_at)"' <<<"$old")); nothing written" >&2
     exit 4
   fi
   case "$op" in
@@ -832,6 +840,19 @@ gl_do_reconcile() {
         exit 4
       fi
       gl_event comment "$id" "" "" "$reason"
+      return 0 ;;
+    flag)
+      # The flag and its reason commit together: the `transition` event that
+      # `flag` writes, then the reason as a `comment` event.
+      new=$(jq -c --arg now "$(gl_now)" '.needs_human = true | .updated_at = $now' <<<"$old")
+      gl_validate "$new"
+      gl_event_build transition "$id" "$from" "$to" "needs-human on"
+      mv "$GL_TMP/ev-line" "$GL_TMP/ev-batch"
+      gl_event_build comment "$id" "" "" "$reason"
+      cat "$GL_TMP/ev-line" >> "$GL_TMP/ev-batch"
+      mv "$GL_TMP/ev-batch" "$GL_TMP/ev-line"
+      gl_put_node "$new"
+      gl_event_append
       return 0 ;;
     reclaim)
       new=$(jq -c --arg to "$to" --arg now "$(gl_now)" '.claim = null | .status = $to | .updated_at = $now' <<<"$old") ;;

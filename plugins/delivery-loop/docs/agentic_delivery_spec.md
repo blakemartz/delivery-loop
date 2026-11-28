@@ -206,7 +206,10 @@ An approval covers one head: `approved` returns to `in-review` when the PR's
 head moves afterwards (reconcile rule 9, §5.1), so every head is reviewed before
 it merges. The latest verdict at a head is the one that counts: a
 request-changes that lands after an approve sends the task to
-`changes-requested` (reconcile rule 10, §5.1).
+`changes-requested` (reconcile rule 10, §5.1). Reconcile also records a standing
+approve the reviewer never recorded (`in-review` → `approved`, rule 11), and
+hands a head whose latest verdict is a plain comment to a human (the
+`needs-human` flag, rule 12) instead of reviewing it again.
 
 The complete transition table (`lib/transitions.jq`; `graph.sh transition`
 validates every move against it and exits 2 on an illegal one without writing,
@@ -224,6 +227,7 @@ and reconcile's own fix records are validated against it before being applied):
 | in-review | changes-requested | agent (reviewer) | verdict REQUEST_CHANGES |
 | changes-requested | in-review | agent (patcher) | fixes pushed |
 | in-review | approved | agent (reviewer) | verdict APPROVE |
+| in-review | approved | reconcile | every open agent PR of the task has an approve as the latest verdict at its current head, and the reviewer's own transition was not made: the merge rule, or a human, takes it |
 | in-review \| approved | changes-requested | reconcile | the open agent PR's latest verdict at its current head is a request-changes, and the reviewer's own transition was not made (`in-review`) or is not legal (`approved`): the patcher takes it. From `approved`, no other actor may make this move |
 | approved | in-review | reconcile | the open agent PR has no approve verdict at its current head (the head moved since its approval, or no approve verdict stands there): it is re-reviewed before any merge. No other actor may make this move |
 | any open status | done | reconcile | an agent PR linked to the node merged into the node's `target_branch` |
@@ -249,7 +253,7 @@ node was created (`forge.sh pr-list`), computes fix records with
 `lib/reconcile.jq`, and applies each through the backend as a compare-and-set
 against the node as the plan saw it. Records cascade, so applying stops at the
 first record not applied (exit 4: the board changed; re-run). The rules, numbered as
-in `lib/reconcile.jq` and evaluated in the order 3, 7, 4, 10, 9, 1, 2, 5, 6, 8 (a node gets at
+in `lib/reconcile.jq` and evaluated in the order 3, 7, 4, 10, 11, 9, 12, 1, 2, 5, 6, 8 (a node gets at
 most one record per pass: the first rule that fires wins):
 
 1. `blocked → ready` when every dep is `done` (never while `needs_human`).
@@ -260,8 +264,10 @@ most one record per pass: the first rule that fires wins):
 6. **Stale human claims** (§5.2): a human claim untouched for > 72h gets one ping; it is never released.
 7. **Fully delivered epics.** An open epic is a tracker: once it has ≥ 1 child and every child is `done` or `cancelled`, it is set `done` (closed on github). The `≥ 1` guard keeps a freshly created epic whose tasks are not filed yet from closing itself vacuously.
 8. **Warnings, never mutations**, on stderr: a dep that is cancelled or unknown, and one `cycle: <id> → … → <id>` per dependency cycle.
-9. **Approved, but not at the PR's head → in-review.** An `approved` task whose open agent PR has no approve verdict at its current head (`approved_at_head` false) goes back to `in-review`. The fix line states the cause: `fix: transition <id> approved -> in-review: PR #<n> head moved to <sha7> since its approval` when the PR's latest approval names another head (a push, or the loop's own rebase; an approve at the current head that was dismissed or revoked is still the latest approval, so that is not a moved head), else `… PR #<n> has no approve verdict at its current head <sha7>` (an approval recorded with no verdict, or an approve at that head that a later comment verdict superseded or that was dismissed or revoked). In every one of these cases the tick then reviews that head again (the review rule below): an `in-review` task whose PR has no standing approve or request-changes verdict at its current head is reviewed whether the head has no verdict, a later comment verdict, a dismissed review or a revoked approval. It does not wait silently and is not escalated to `needs-human`; nothing merges unreviewed.
+9. **Approved, but not at the PR's head → in-review.** An `approved` task whose open agent PR has no approve verdict at its current head (`approved_at_head` false) goes back to `in-review`. The fix line states the cause: `fix: transition <id> approved -> in-review: PR #<n> head moved to <sha7> since its approval` when the PR's latest approval names another head (a push, or the loop's own rebase; an approve at the current head that was dismissed or revoked is still the latest approval, so that is not a moved head), else `… PR #<n> has no approve verdict at its current head <sha7>` (an approval recorded with no verdict, or an approve at that head that a later comment verdict superseded or that was dismissed or revoked). The task is then `in-review`. Where no verdict stands at the head (none, a dismissed review or a revoked approval) the tick reviews that head again (the review rule below): it does not wait silently and is not escalated to `needs-human`. Where a later comment verdict stands there, rule 12 hands it to a human on the next pass. Nothing merges unreviewed.
 10. **Request-changes at the head → changes-requested.** An `in-review` or `approved` task whose open agent PR's latest verdict at its current head is a request-changes (`verdict_at_head`, §16) goes to `changes-requested`, with `fix: transition <id> <from> -> changes-requested: PR #<n> has a request-changes verdict at its head <sha7>`, so the next plan emits `patch`. This is the reviewer's own transition when the reviewer did not make it, and the only way out of `approved` for a request-changes that lands after the approval: without it the task would sit `in-review` with a verdict at its head, which is never reviewed twice. It is applied before rule 9.
+11. **Approve at the head → approved.** An `in-review` task with at least one open agent PR, every one of them approved at its current head (`approved_at_head`, §16: the latest verdict naming that head is an approve), goes to `approved`, with `fix: transition <id> in-review -> approved: PR #<n> has an approve verdict at its head <sha7>`. This is the reviewer's own transition when the reviewer did not make it: without it the task would wait forever on a head that is never reviewed twice. The next plan merges the PR (`--auto-merge`) or lists it as awaiting a human merge. One open agent PR of the task without an approve at its head stops the move (rule 9 would undo it). Reconcile runs none of the reviewer's side effects: `NOTIFY_APPROVE_CMD` is not run. It is applied after rule 10 and before rule 9.
+12. **Comment verdict at the head → needs-human, once.** An `in-review` task, not `needs_human`, whose open agent PR's latest verdict at its current head is a plain comment verdict (`verdict_at_head`, §16) is flagged `needs-human`, with a comment on the node saying why: `fix: flag <id> in-review -> in-review: REVIEW-NEEDS-HUMAN: PR #<n> has only a comment verdict at its head <sha7>. …`. A comment verdict decides nothing, and another review of the same head would only add another on every tick, so that head is never reviewed again. The flag is the guard: the node is flagged once, and the next pass plans nothing for it. A human settles it with an approve or request-changes verdict at that head (rule 11 or 10 then records it) or a new head, then clears the flag; clearing the flag alone flags the node again. `NOTIFY_ESCALATE_CMD` is not run by reconcile: the `fix: flag` line and the tick's `<id> needs-human` waiting line carry the escalation. It is applied after rules 10, 11 and 9.
 
 ### 5.2 Claims: human vs agent, and staleness
 
@@ -280,7 +286,7 @@ One orchestrator tick (`delivery-tick`):
    1. **merge** (only with `--auto-merge`) — an `approved` task whose PR is approved at its current head (the latest verdict naming that head is an approve) and mergeable-clean, with checks `success` or `none`, based on the node's `target_branch`; at most one merge per task (the lowest PR number). Promotion PRs never merge.
    2. **patch** — a `changes-requested` task.
    3. **rebase** — an `approved` task whose PR (approved at its head) conflicts, under the patch budget (§8.2). An approved PR with no approve verdict standing at its head (the head moved past its approval, or a later verdict there superseded it) gets no action, only a `waiting` line, until reconcile moves it on (§5.1 rules 9 and 10).
-   4. **review** — an `in-review` task whose PR has no standing approve or request-changes verdict at its current head: no verdict there, a comment verdict as the latest one, or only a dismissed or revoked one. A head with a standing approve or request-changes is not reviewed twice; it is a `waiting` line until its node moves (the reviewer's transition, or reconcile rule 10 for a request-changes).
+   4. **review** — an `in-review` task whose PR has no verdict standing at its current head: no verdict there, or only a dismissed or revoked one. A head with a standing verdict is not reviewed twice. With an approve or a request-changes it is a `waiting` line until its node moves (the reviewer's transition, or reconcile rule 11 or 10). With a comment as the latest verdict it waits on a human: a `waiting` line until reconcile rule 12 flags the node `needs-human`.
    5. **promote** — a `ready` promote node (§17).
    6. **start** — the ready set (§7.1) in order, never a node that already has an open agent PR, filling `cap − in-flight` (serial: only the top ready task, cap 2), with at most one in-flight task per `(target_branch, module)` (§8).
 3. **Execute the plan in order.** Every `merge` runs `tick-merge.sh <pr> <sha>`, one at a time (§8.2); every `promote` runs `promote.sh <id>` (§17). These are deterministic scripts and do not count against N. Then the agent actions (plus any `rebase` a refused merge printed) are truncated to `mode.n` and dispatched: `patch`/`rebase` → `patch-task`, `review` → a **fresh** `review-task` agent, `start` → `next-task`.
@@ -463,8 +469,8 @@ a thread of `LIST_LIMIT` or more comments exits 3). Events are a read-only view:
 a comment never changes the node's parsed metadata. Agents treat the
 `comment` events that are not script-written markers (`CLAIM `,
 `CLAIM-WITHDRAWN `, `RELEASED:`, `RECLAIMED`, `STALE-CLAIM-PING`,
-`AUTO-CLOSE:`, `TRANSITIONED:`, `MERGE-NEEDS-HUMAN:`, `PROMOTE-GATE-RED:`,
-`nothing to promote:`) as part of the task contract, because the
+`AUTO-CLOSE:`, `TRANSITIONED:`, `MERGE-NEEDS-HUMAN:`, `REVIEW-NEEDS-HUMAN:`,
+`PROMOTE-GATE-RED:`, `nothing to promote:`) as part of the task contract, because the
 implementer-side roles never write free-text node comments.
 
 **`github`** (default). Nodes are issues: kind from the `task` / `epic` /

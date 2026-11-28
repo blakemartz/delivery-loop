@@ -49,6 +49,8 @@ def transitions: [
    when: "patcher pushed fixes"},
   {from: ["in-review"], to: "approved", actors: ["agent"],
    when: "reviewer verdict APPROVE"},
+  {from: ["in-review"], to: "approved", actors: ["reconcile"],
+   when: "every open agent PR of the task has an approve as the latest verdict at its current head (approved_at_head) while the reviewer's own transition was not made: the merge rule, or a human, takes it (reconcile rule 11, GC79)"},
   {from: ["in-review", "approved"], to: "changes-requested", actors: ["reconcile"],
    when: "the open agent PR's latest verdict at its current head is a request-changes (verdict_at_head) while the reviewer's own transition was not made, or could not be (approved): the patcher takes it (reconcile rule 10, GC78)"},
   {from: ["approved"], to: "in-review", actors: ["reconcile"],

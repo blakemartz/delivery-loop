@@ -38,16 +38,20 @@
 # request-changes or a comment (also after an approve at that same head, GC78),
 # is not approved. Such a PR is a `waiting` line; reconcile moves the node on:
 # rule 10 to changes-requested when that verdict is a request-changes (the
-# patch rule takes it), else rule 9 back to in-review. tick-merge.sh re-applies
-# this rule, so it refuses such a PR too.
+# patch rule takes it), else rule 9 back to in-review (where a comment verdict
+# at the head is then rule 12's). tick-merge.sh re-applies this rule, so it
+# refuses such a PR too.
 #
-# Review (rule 4, GC78): an in-review task's PR is reviewed unless a standing
-# approve or request-changes verdict names its current head (`verdict_at_head`).
-# So a head with no verdict, one whose latest verdict is a comment, and one
-# whose only verdict was dismissed or revoked are all reviewed (again): none
-# waits silently, none is escalated. A head with a standing approve or
-# request-changes is a `waiting` line until its node moves (the reviewer's
-# transition; reconcile rule 10 for a request-changes).
+# Review (rule 4, GC78, GC80): an in-review task's PR is reviewed while no
+# verdict stands at its current head (`verdict_at_head` null): a head with no
+# verdict, and one whose only verdict was dismissed or revoked, are reviewed
+# (again); neither waits silently, neither is escalated. A head with a standing
+# verdict is never reviewed twice. An approve or a request-changes is a
+# `waiting` line until its node moves (the reviewer's transition, else
+# reconcile rule 11 or 10). A comment verdict decides nothing, and a second
+# review would only add another on every tick, so that head waits on a human:
+# a `waiting` line here until reconcile rule 12 flags the node needs-human,
+# and the node's own needs-human line after.
 #
 # Hardening (GC70): a merge needs the PR's base to equal the node's
 # target_branch, and a task gets at most one merge per tick (the lowest PR
@@ -84,7 +88,8 @@ def _pr_rule($n; $auto):
       # An approval covers one head (GC77). Without an approve verdict standing
       # at the current head nothing here acts, not even a rebase: reconcile
       # moves the node to changes-requested (rule 10) or back to in-review
-      # (rule 9), where the patch or review rule below takes it.
+      # (rule 9), where the patch or review rule below takes it (or, for a
+      # comment verdict at the head, reconcile rule 12 flags it).
       | if .approved_at_head | not then
           {wait: "\($ref) is approved, but no approve verdict stands at its head \(.head_sha[0:7]): awaiting reconcile"}
         elif .mergeable == "conflicting" then
@@ -112,17 +117,20 @@ def _pr_rule($n; $auto):
                 then "changes requested at \($iter): patch-task escalates (GC62)"
                 else "changes requested (\($iter))" end)}
     elif $n.status == "in-review" then
-      # Only a standing approve or request-changes at the head settles a review
-      # (GC78). Anything else is reviewed (again): a comment verdict decides
-      # nothing, and a dismissed or revoked verdict no longer stands.
+      # A standing approve or request-changes at the head settles a review
+      # (GC78): the node moves by the reviewer's transition or by reconcile
+      # (rules 11, 10). A comment verdict settles nothing and is not reviewed
+      # again either (GC80): reconcile rule 12 hands the node to a human. Only
+      # a head with no verdict standing at it (none, or a dismissed or revoked
+      # one) is reviewed.
       if .verdict_at_head == "approve" or .verdict_at_head == "request-changes" then
         {wait: "\($ref) is reviewed at head \(.head_sha[0:7]): awaiting its verdict transition"}
+      elif .verdict_at_head == "comment" then
+        {wait: "\($ref) has only a comment verdict at its head \(.head_sha[0:7]): awaiting a human (reconcile flags it needs-human)"}
       else
         {action: "review", pr: .number, id: $n.id,
          reason: ("in review, "
-                  + (if .verdict_at_head == "comment" then "only a comment verdict"
-                     elif .reviewed_at_head then "no standing verdict"
-                     else "no verdict" end)
+                  + (if .reviewed_at_head then "no standing verdict" else "no verdict" end)
                   + " at head \(.head_sha[0:7])")}
       end
     else empty end;

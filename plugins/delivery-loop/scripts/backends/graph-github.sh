@@ -82,7 +82,8 @@
 #                                 and must still have status `from` and the
 #                                 `updatedAt` the plan saw (and, for reclaim, an
 #                                 agent claim; for ping, an unpinged human
-#                                 claim), else exit 4, nothing written. This is
+#                                 claim; for flag, no `needs-human` label yet),
+#                                 else exit 4, nothing written. This is
 #                                 the re-check that closes v0.1.4's plan->apply
 #                                 race (a claim refreshed after the plan is
 #                                 never reclaimed).
@@ -99,6 +100,9 @@
 #                                 status:ready, claim:agent off) in one edit,
 #                                 then the RECLAIMED comment (the reason,
 #                                 verbatim). ping: the STALE-CLAIM-PING comment.
+#                                 flag (rule 12): the reason as a comment
+#                                 (`REVIEW-NEEDS-HUMAN: …`), then the
+#                                 `needs-human` label; the status is kept.
 #
 # It stores; it does not decide (§3 rule 1): normalization lives in
 # backends/graph-github.jq, and graph.sh validates the output (validate_node) and
@@ -136,6 +140,10 @@
 #     with no marker; if a human then reopens it, the next reconcile closes it
 #     once more (and posts the marker). The opposite order would leave a marker
 #     on an open issue, which would block rule 3 for that PR forever.
+#   - crash window (flag): the comment and the label are two calls, comment
+#     first. A comment whose label was never set leaves the node unflagged, so
+#     the next reconcile flags it (and comments once more). The opposite order
+#     would leave a flagged node that never says why.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -679,9 +687,10 @@ op_reconcile() {
     if ((keys - fields) | length) > 0 then error("record: unexpected field(s) \((keys - fields) | join(", "))")
     elif ([.op, .id, .from, .to, .reason, .updated_at] | all(str) | not) then
       error("record: op, id, from, to, reason and updated_at must be non-empty strings")
-    elif (.op as $op | ["transition", "reclaim", "ping"] | index($op)) == null then
-      error("record: unknown op \(.op | tojson) (transition|reclaim|ping)")
+    elif (.op as $op | ["transition", "reclaim", "ping", "flag"] | index($op)) == null then
+      error("record: unknown op \(.op | tojson) (transition|reclaim|ping|flag)")
     elif .op == "ping" and .from != .to then error("record: a ping moves nothing (from must equal to)")
+    elif .op == "flag" and .from != .to then error("record: a flag moves nothing (from must equal to)")
     elif .op == "reclaim" and .to != "ready" then error("record: a reclaim moves to ready")
     elif has("pr") and ((.pr | type) != "number" or .pr < 1 or .pr != (.pr | floor)) then error("record: pr must be a positive integer")
     elif (.id | test("^[1-9][0-9]*$") | not) then error("record: github ids are issue numbers (got \(.id | tojson))")
@@ -699,13 +708,19 @@ op_reconcile() {
        | .status == $r.from and .updated_at == $r.updated_at
          and (if $r.op == "reclaim" then (.claim // {}).by == "agent"
               elif $r.op == "ping" then (.claim // {}).by == "human" and .pinged_at == null
+              elif $r.op == "flag" then .needs_human == false
               else true end)' "$tmp/node.json" > /dev/null; then
-    echo "graph-github: stale record: #$n is no longer $from at $(jq -r .updated_at "$tmp/rec.json") with the claim the plan saw (now $(nget '"\(.status) at \(.updated_at)"')); nothing written" >&2
+    echo "graph-github: stale record: #$n is no longer $from at $(jq -r .updated_at "$tmp/rec.json") with the claim and flag the plan saw (now $(nget '"\(.status) at \(.updated_at)"')); nothing written" >&2
     exit 4
   fi
   case "$op" in
     ping)
       comment_file "$n" "$reason" ;;
+    flag)
+      # Comment first: a flag that never says why is worse than a repeated note.
+      comment_file "$n" "$reason"
+      label_args '{"needs_human": true}'
+      edit "$n" "$tmp/label.args" ;;
     reclaim)
       jq -c --arg to "$to" '{claim_agent: false, status: $to}' <<<'{}' > "$tmp/lp.json"
       label_args "$(cat "$tmp/lp.json")"

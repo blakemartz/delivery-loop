@@ -11,9 +11,12 @@
 # released from every open status that can hold one), and issue #72 (rule 5
 # acts on open nodes only; rule-3 records carry an explicit `pr`), GC78 (issue
 # #115, rule 10: a request-changes verdict at the PR's head sends an in-review
-# or approved task to changes-requested), and GC77
+# or approved task to changes-requested), GC77
 # (issue #102, rule 9: an approved task whose PR head moved goes back to
-# in-review).
+# in-review), GC79 (issue #122, rule 11: an approve verdict at the head of
+# every PR of an in-review task sends it to approved) and GC80 (issue #122,
+# rule 12: a comment verdict at the head of an in-review task's PR flags the
+# task needs-human, once).
 #
 # Offline. GC2/GC4/GC6/GC7 reuse the ready fixtures (fixtures/ready/); the other
 # cases are sparse fixtures in fixtures/reconcile/, filled out by expand.jq.
@@ -300,7 +303,8 @@ eq "GC77 gitlab: approved at an older head, the approval of the head revoked -> 
 eq "GC77 gitlab control: approved at an older head only -> head moved" \
   "$moved" "$(adapter_reason "$(gl_fpr "[$gl_old]")")"
 run_sparse gc77 '.prs |= map(.reviewed_at_head = true | .approved_at_head = true | .verdict_at_head = "approve" | .approved_head_sha = .head_sha)'
-eq "GC77 control: every PR approved at its head -> no record" '[]' "$(moves)"
+eq "GC77 control: every PR approved at its head -> no approved task moves (the in-review control is rule 11's)" \
+  '["transition gc77-in-review in-review->approved"]' "$(moves)"
 run_sparse gc77 '.prs |= map(.reviewed_at_head = true)'
 eq "GC77 every head reviewed, none newly approved: the same five records" \
   "$gc77_moves" "$(moves)"
@@ -316,10 +320,11 @@ eq "GC77 the PR merged meanwhile -> done, not in-review" '["transition gc77-move
 # the same head or after a push). Reconcile sends the task to
 # changes-requested, so the tick's patch rule takes it. Controls: a claimed
 # node (rule 4 first: in-review), a node already changes-requested, a comment
-# or approve verdict at the head, a non-agent PR, a closed PR, a promote node.
+# or approve verdict at the head (never changes-requested: the approve is rule
+# 11's, the comment rule 12's), a non-agent PR, a closed PR, a promote node.
 run_sparse gc78
-eq "GC78 in-review or approved + request-changes at the PR head -> changes-requested (controls: none)" \
-  '["transition gc78-claimed claimed->in-review","transition gc78-stall in-review->changes-requested","transition gc78-same approved->changes-requested","transition gc78-older approved->changes-requested","transition gc78-two in-review->changes-requested","transition gc78-flagged approved->changes-requested"]' \
+eq "GC78 in-review or approved + request-changes at the PR head -> changes-requested (controls: none; the approve and comment heads are rules 11 and 12)" \
+  '["transition gc78-claimed claimed->in-review","transition gc78-stall in-review->changes-requested","transition gc78-same approved->changes-requested","transition gc78-older approved->changes-requested","transition gc78-two in-review->changes-requested","transition gc78-flagged approved->changes-requested","transition gc78-approve in-review->approved","flag gc78-comment in-review->in-review"]' \
   "$(moves)"
 eq "GC78 the record names the PR and its head" \
   '"PR #881 has a request-changes verdict at its head 57a1157"' "$(jq -c '.[1].reason' "$tmp/out")"
@@ -333,6 +338,8 @@ eq "GC78 the fix line reads approved -> changes-requested: PR #N has a request-c
 # The next pass: the claimed node that rule 4 moved is in-review now, so rule 10 takes it.
 run_sparse gc78 '.nodes |= map(if .id == "gc78-claimed" then .status = "in-review"
                                 elif (.id | test("stall|same|older|two|flagged")) then .status = "changes-requested"
+                                elif .id == "gc78-approve" then .status = "approved"
+                                elif .id == "gc78-comment" then .needs_human = true
                                 else . end)'
 eq "GC78 the pass after: only the node rule 4 repaired is left to move" \
   '["transition gc78-claimed in-review->changes-requested"]' "$(moves)"
@@ -343,6 +350,100 @@ eq "GC78 control: a comment verdict at the head moves nothing to changes-request
 run_sparse gc78 '.prs |= map(if .number == 881 then .state = "merged" else . end)'
 eq "GC78 the PR merged meanwhile -> done, not changes-requested" '["transition gc78-stall in-review->done"]' \
   "$(jq -c '[.[] | select(.id == "gc78-stall") | "\(.op) \(.id) \(.from)->\(.to)"]' "$tmp/out")"
+
+# applied <fixture>: the fixture's input filter that applies the records in
+# $tmp/out to the sparse nodes (a move sets the status, a flag sets
+# needs_human), for the pass after.
+applied() {
+  jq -r 'map({key: .id, value: {to, flag: (.op == "flag")}}) | from_entries
+         | ".nodes |= map((\(tojson)[.id]) as $r | if $r == null then . else .status = $r.to | if $r.flag then .needs_human = true else . end end)"' "$tmp/out"
+}
+
+# --- rule 11: an approve at the head of every PR of an in-review task -> approved ----------
+# GC79 (issue #122): the approve-side twin of rule 10. The latest verdict at
+# the head of the task's open agent PR is an approve, and the node is still
+# in-review (the reviewer's transition was never made): reconcile records it,
+# so the merge rule (or a human) takes the PR. Controls: a task with one PR
+# approved and one not (rule 9 would send it straight back), a claimed node
+# (rule 4 first), an approved and a changes-requested node, a head with no
+# verdict, a non-agent PR, a closed PR, a promote node, and a task with an
+# approve on one PR and a request-changes on another (rule 10's).
+run_sparse gc79
+eq "GC79 in-review + every open agent PR approved at its head -> approved (controls: none)" \
+  '["transition gc79-claimed claimed->in-review","transition gc79-rc in-review->changes-requested","transition gc79-stall in-review->approved","transition gc79-two in-review->approved","transition gc79-flagged in-review->approved"]' \
+  "$(moves)"
+eq "GC79 the record names the PR and its head" \
+  '"PR #901 has an approve verdict at its head a99409e"' "$(jq -c '.[2].reason' "$tmp/out")"
+eq "GC79 several approved PRs for one task: the lowest number names the record" \
+  '"PR #902 has an approve verdict at its head 2222222"' "$(jq -c '.[3].reason' "$tmp/out")"
+eq "GC79 records carry exactly {op, id, from, to, reason}; no warnings" '[["from","id","op","reason","to"]]|' \
+  "$(jq -c '[.[] | keys] | unique' "$tmp/out")|$(cat "$tmp/err")"
+eq "GC79 the fix line reads in-review -> approved: PR #N has an approve verdict at its head <sha7>" \
+  'transition gc79-stall in-review -> approved: PR #901 has an approve verdict at its head a99409e' \
+  "$(jq -r '.[2] | "\(.op) \(.id) \(.from) -> \(.to): \(.reason)"' "$tmp/out")"
+# The next pass: rule 9 sends none of them back, and rule 11 takes the node rule 4 repaired.
+pass1=$(applied)
+run_sparse gc79 "$pass1"
+eq "GC79 the pass after: only the node rule 4 repaired is left to move (rule 9 bounces nothing)" \
+  '["transition gc79-claimed in-review->approved"]' "$(moves)"
+run_sparse gc79 "$pass1 | .nodes |= map(if .id == \"gc79-claimed\" then .status = \"approved\" else . end)"
+eq "GC79 the pass after that plans nothing" '[]' "$(moves)"
+# Why one unapproved PR stops rule 11: were the node approved, rule 9 would undo it.
+run_sparse gc79 '.nodes |= map(if .id == "gc79-mixed" then .status = "approved" else . end)'
+eq "GC79 control: a task with one PR not approved at its head, were it approved, goes straight back (rule 9)" \
+  '["transition gc79-mixed approved->in-review"]' \
+  "$(jq -c '[.[] | select(.id == "gc79-mixed") | "\(.op) \(.id) \(.from)->\(.to)"]' "$tmp/out")"
+# A merged PR outranks the move (rule 3 runs first): the task is done.
+run_sparse gc79 '.prs |= map(if .number == 901 then .state = "merged" else . end)'
+eq "GC79 the PR merged meanwhile -> done, not approved" '["transition gc79-stall in-review->done"]' \
+  "$(jq -c '[.[] | select(.id == "gc79-stall") | "\(.op) \(.id) \(.from)->\(.to)"]' "$tmp/out")"
+
+# --- rule 12: a comment verdict at the PR head -> flagged needs-human, once -----------------
+# GC80 (issue #122): the latest verdict at the head of an in-review task's open
+# agent PR is a comment. It decides nothing, and another review would only add
+# another: one flag record hands the node to a human. Controls: a node already
+# needs_human (flagged once), a task with a request-changes on another PR (rule
+# 10's), an approved node (rule 9 first: in-review) and a claimed node (rule 4
+# first), a head with no verdict and one whose only verdict was dismissed (the
+# tick reviews both), a changes-requested node, a non-agent PR, a closed PR, a
+# promote node.
+run_sparse gc80
+eq "GC80 in-review + a comment verdict at the PR head -> one flag record (controls: none)" \
+  '["transition gc80-claimed claimed->in-review","transition gc80-rc in-review->changes-requested","transition gc80-approved approved->in-review","flag gc80-comment in-review->in-review","flag gc80-two in-review->in-review","flag gc80-both in-review->in-review"]' \
+  "$(moves)"
+eq "GC80 the reason is the comment for the node: it names the PR, its head, and what a human does" \
+  '"REVIEW-NEEDS-HUMAN: PR #921 has only a comment verdict at its head c0ffee0. A comment verdict decides nothing, so the loop does not review that head again: post an approve or request-changes verdict at it, or push a new head, then clear needs-human."' \
+  "$(jq -c '.[3].reason' "$tmp/out")"
+eq "GC80 several such PRs for one task: the lowest number names the record" \
+  'PR #922 has only a comment verdict at its head 2222222' \
+  "$(jq -r '.[4].reason | capture("(?<m>PR #[0-9]+ has only a comment verdict at its head [0-9a-f]+)") | .m' "$tmp/out")"
+eq "GC80 records carry exactly {op, id, from, to, reason}; no warnings" '[["from","id","op","reason","to"]]|' \
+  "$(jq -c '[.[] | keys] | unique' "$tmp/out")|$(cat "$tmp/err")"
+eq "GC80 the fix line reads flag <id> in-review -> in-review: REVIEW-NEEDS-HUMAN: …" \
+  'flag gc80-comment in-review -> in-review: REVIEW-NEEDS-HUMAN: PR #921' \
+  "$(jq -r '.[3] | "\(.op) \(.id) \(.from) -> \(.to): \(.reason)"' "$tmp/out" | cut -c1-69)"
+# The next pass: every flagged node is left alone; the nodes rules 9 and 4 sent
+# to in-review are flagged now.
+run_sparse gc80 "$(applied)"
+eq "GC80 the pass after: flagged once (no second record); the nodes rules 9 and 4 repaired are flagged" \
+  '["flag gc80-approved in-review->in-review","flag gc80-claimed in-review->in-review"]' "$(moves)"
+run_sparse gc80 '.nodes |= map(if (.id | test("comment|two|both|approved|claimed")) then .status = "in-review" | .needs_human = true
+                                elif .id == "gc80-rc" then .status = "changes-requested" else . end)'
+eq "GC80 the pass after that plans nothing" '[]' "$(moves)"
+# A human who clears the flag without settling the verdict is told again.
+run_sparse gc80 '.nodes |= map(if .id == "gc80-flagged" then .needs_human = false else . end)'
+eq "GC80 the flag cleared with the comment verdict still the latest at the head -> flagged again" \
+  '["flag gc80-flagged in-review->in-review"]' \
+  "$(jq -c '[.[] | select(.id == "gc80-flagged") | "\(.op) \(.id) \(.from)->\(.to)"]' "$tmp/out")"
+# A flag record skips the transition table (it moves nothing) and marks the working copy.
+eq "GC80 a flagged node gets no other record in the pass, and a stale agent claim on it is not reclaimed" \
+  '["flag gc80-comment in-review->in-review"]' \
+  "$(run_sparse gc80 '.nodes |= map(if .id == "gc80-comment" then .claim = {actor: "a", run: "r", at: "2026-01-01T00:00:00Z", by: "agent"} | .updated_at = "2026-12-01T00:00:00Z" else . end)'
+     jq -c '[.[] | select(.id == "gc80-comment") | "\(.op) \(.id) \(.from)->\(.to)"]' "$tmp/out")"
+# A merged PR outranks the flag (rule 3 runs first): the task is done.
+run_sparse gc80 '.prs |= map(if .number == 921 then .state = "merged" else . end)'
+eq "GC80 the PR merged meanwhile -> done, not flagged" '["transition gc80-comment in-review->done"]' \
+  "$(jq -c '[.[] | select(.id == "gc80-comment") | "\(.op) \(.id) \(.from)->\(.to)"]' "$tmp/out")"
 
 # --- rule 6: stale human claims ----------------------------------------------------------
 run_sparse gc44
@@ -482,6 +583,14 @@ task approved changes-requested agent 0
 task approved changes-requested human 0
 task approved changes-requested promote 0
 task claimed changes-requested reconcile 0
+task in-review approved reconcile 1
+task in-review approved agent 1
+task in-review approved human 0
+task in-review approved promote 0
+task claimed approved reconcile 0
+task changes-requested approved reconcile 0
+task ready approved reconcile 0
+promote in-review approved promote 0
 task ready changes-requested reconcile 0
 task approved in-review promote 0
 promote approved in-review promote 0
@@ -524,6 +633,11 @@ eq "the request-changes-at-head row: in-review | approved -> changes-requested, 
   "$(jq -c -n -L "$lib" 'include "transitions";
       [transitions[] | select(.to == "changes-requested" and any(.from[]; . == "approved")) | {from, to, actors}]')|$(jq -c -n -L "$lib" 'include "transitions";
       [transitions[] | select(.to == "changes-requested") | .actors] | sort')"
+eq "the approve-at-head row: in-review -> approved, reconcile only, beside the reviewer's own row (GC79)" \
+  '[["agent"],["reconcile"]]|[["in-review"],["in-review"]]' \
+  "$(jq -c -n -L "$lib" 'include "transitions";
+      [transitions[] | select(.to == "approved") | .actors] | sort')|$(jq -c -n -L "$lib" 'include "transitions";
+      [transitions[] | select(.to == "approved") | .from]')"
 eq "the review-at-head row: approved -> in-review, reconcile only (GC77)" \
   '[{"from":["approved"],"to":"in-review","actors":["reconcile"]}]' \
   "$(jq -c -n -L "$lib" 'include "transitions";

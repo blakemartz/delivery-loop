@@ -2,7 +2,9 @@
 # Tests for lib/tick-plan.jq and tick-plan.sh (docs/delivery_graph_spec.md §5
 # `tick-plan.jq`, §9): golden cases GC12–GC20, GC39 (plan assertion), GC62, GC70,
 # GC78 (issue #115: the latest verdict at a head wins; reconcile rule 10 hands a
-# request-changes head to the patch rule),
+# request-changes head to the patch rule), GC79 and GC80 (issue #122: reconcile
+# rule 11 records a standing approve, so the head merges; a comment verdict at
+# an in-review head is never reviewed again and waits on a human),
 # GC77 (issue #102: review at head; its rebase -> reconcile -> review chain runs
 # lib/reconcile.jq between two plans),
 # the inert `external` node kind (§4.1/§5) and the `tick-plan.sh` part of GC59 (§12; §17 row A6, hardened by issue #47).
@@ -187,18 +189,23 @@ plan78() {
 eq "GC78 the following plan emits patch for both request-changes heads, and still no merge of either" \
   '["merge 94","patch 91","patch 93"]' \
   "$(plan78 '[.actions[] | select(.action != "review") | "\(.action) \(.pr // .id)"]')"
-# No stall after rule 9 either: an in-review head with no standing approve or
-# request-changes verdict is reviewed again, whatever trailer it carries.
-eq "GC78 the following plan reviews the comment head and the revoked head again" \
-  '["review 92: in review, only a comment verdict at head c0c0c0c","review 95: in review, no standing verdict at head d0d0d0d"]' \
+# No stall after rule 9 either: an in-review head with no verdict standing at
+# it is reviewed again, whatever trailer it carries. The comment head is not
+# (GC80): it waits on a human.
+eq "GC78 the following plan reviews the revoked head again, and not the comment head" \
+  '["review 95: in review, no standing verdict at head d0d0d0d"]' \
   "$(plan78 '[.actions[] | select(.action == "review") | "\(.action) \(.pr): \(.reason)"]')"
-eq "GC78 neither waits for a verdict transition, and neither is escalated" '[]' \
-  "$(plan78 '[.waiting[] | select(test("#92|#95|t-comment|t-revoked"))]')"
-eq "GC78 a second reconcile pass plans nothing for them: the review is the tick's move" '[]' \
+eq "GC78 the revoked head neither waits for a verdict transition nor is escalated" '[]' \
+  "$(plan78 '[.waiting[] | select(test("#95|t-revoked"))]')"
+eq "GC80 the comment head waits on a human" \
+  '["PR #92 (t-comment) has only a comment verdict at its head c0c0c0c: awaiting a human (reconcile flags it needs-human)"]' \
+  "$(plan78 '[.waiting[] | select(test("#92|t-comment"))]')"
+eq "GC78 GC80 a second reconcile pass plans nothing for the revoked head (the review is the tick's move) and flags the comment head" \
+  '["flag t-comment in-review->in-review"]' \
   "$(jq -c -L "$lib" -L "$fx" --argjson recs "$recs78" 'include "expand"; include "reconcile";
        ($recs | map({key: .id, value: .to}) | from_entries) as $to
        | .nodes |= map(.status = ($to[.id] // .status))
-       | full_input | reconcile_plan | .records' "$fx/gc78.json")"
+       | full_input | reconcile_plan | .records | map("\(.op) \(.id) \(.from)->\(.to)")' "$fx/gc78.json")"
 # Controls: a standing approve or request-changes at an in-review head is not
 # reviewed twice; it waits for its node to move.
 eq "GC78 control: an in-review head with a standing approve waits for its transition, unreviewed" \
@@ -210,7 +217,65 @@ eq "GC78 control: an in-review head with a standing request-changes is not revie
   "$(plan78 '[.actions[] | select(.pr == 95)]' '.prs[4].verdict_at_head = "request-changes"')|$(plan78 \
        '[.waiting[] | select(test("#95"))]' '.prs[4].verdict_at_head = "request-changes"')"
 eq "GC78 a needs-human node is still never reviewed" '[]' \
-  "$(plan78 '[.actions[] | select(.pr == 92)]' '.nodes[1].needs_human = true')"
+  "$(plan78 '[.actions[] | select(.pr == 95)]' '.nodes[3].needs_human = true')"
+
+# after <fixture> <plan filter> [input filter]: the plan over a fixture once the
+# records of one reconcile pass over it are applied (a move sets the status, a
+# flag sets needs_human). recs <fixture> [input filter]: that pass's records,
+# as "<op> <id> <from>-><to>" strings.
+recs() {
+  jq -c -L "$lib" -L "$fx" "include \"expand\"; include \"reconcile\";
+    ${2:-.} | full_input | reconcile_plan | .records | map(\"\(.op) \(.id) \(.from)->\(.to)\")" "$fx/$1.json"
+}
+reconciled='(full_input | del(.flags) | reconcile_plan | .records
+             | map({key: .id, value: {to, flag: (.op == "flag")}}) | from_entries) as $r
+            | .nodes |= map($r[.id] as $x | if $x == null then .
+                            else .status = $x.to | if $x.flag then .needs_human = true else . end end)'
+after() {
+  jq -c -L "$lib" -L "$fx" "include \"expand\"; include \"reconcile\"; include \"tick-plan\";
+    ${3:-.} | $reconciled | full_input | tick_plan | $2" "$fx/$1.json"
+}
+
+# GC79 (issue #122): #101 is the approve-side stall: an approve verdict stands
+# at the head of an in-review node whose reviewer never made the transition.
+# The plan only waits on it; reconcile rule 11 records the approval, and the
+# following plan merges it under --auto-merge (or offers it to a human).
+eq "GC79 before reconcile: the in-review head with a standing approve is neither merged nor reviewed" \
+  '["merge 102"]' "$(acts gc79)"
+waits_for "GC79 it waits for its verdict transition" gc79 \
+  "PR #101 (t-stall) is reviewed at head a99409e: awaiting its verdict transition"
+eq "GC79 reconcile records the standing approve" '["transition t-stall in-review->approved"]' "$(recs gc79)"
+eq "GC79 the following plan proposes merge under --auto-merge, at the approved head" \
+  '["merge 101 a99409e000000000000000000000000000000000","merge 102 abcdef0123456789abcdef0123456789abcdef01"]' \
+  "$(after gc79 '[.actions[] | "\(.action) \(.pr) \(.sha)"]')"
+eq "GC79 without --auto-merge it is offered to a human as approved" \
+  '["PR #101 (t-stall) is approved: awaiting a human merge (mergeable=clean, checks=success)"]' \
+  "$(after gc79 '[.waiting[] | select(test("#101"))]' '.flags = {}')"
+eq "GC79 no waiting line for it is left under --auto-merge" '[]' \
+  "$(after gc79 '[.waiting[] | select(test("#101|t-stall"))]')"
+
+# GC80 (issue #122): #111's latest verdict at its head is a comment. It is not
+# reviewed again, before or after reconcile flags its node needs-human, and it
+# is listed as waiting on a human. #112 (no verdict), #113 (its only verdict
+# dismissed) and #114 (an approval revoked: approved -> in-review by rule 9)
+# are reviewed as before.
+eq "GC80 before reconcile: the comment head is not reviewed; the heads with no standing verdict are" \
+  '["review 112: in review, no verdict at head 0000112","review 113: in review, no standing verdict at head 0000113"]' \
+  "$(plan gc80 '[.actions[] | "\(.action) \(.pr): \(.reason)"]')"
+eq "GC80 before reconcile: it waits on a human" \
+  '["PR #111 (t-comment) has only a comment verdict at its head c0ffee0: awaiting a human (reconcile flags it needs-human)"]' \
+  "$(plan gc80 '[.waiting[] | select(test("#111|t-comment"))]')"
+eq "GC80 reconcile flags the comment head once and sends the revoked approval back to in-review" \
+  '["transition t-revoked approved->in-review","flag t-comment in-review->in-review"]' "$(recs gc80)"
+eq "GC80 the following plan never emits review for the comment head; the no-verdict, dismissed and revoked heads are reviewed" \
+  '["review 112: in review, no verdict at head 0000112","review 113: in review, no standing verdict at head 0000113","review 114: in review, no standing verdict at head 0000114"]' \
+  "$(after gc80 '[.actions[] | "\(.action) \(.pr): \(.reason)"]')"
+eq "GC80 the flagged node is listed as waiting on a human, once" '["t-comment needs-human"]' \
+  "$(after gc80 '[.waiting[] | select(test("#111|t-comment"))]')"
+eq "GC80 a second reconcile pass plans nothing" '[]' \
+  "$(recs gc80 '.nodes[0].needs_human = true | .nodes[3].status = "in-review"')"
+eq "GC80 serial mode, the comment head alone on the board: no action at all" '[]' \
+  "$(acts gc80 '.flags = {} | .nodes |= .[0:1] | .prs |= .[0:1]')"
 
 eq "GC18 same module, different target_branch -> both started" \
   '["start t-main","start t-rel"]' "$(acts gc18)"
