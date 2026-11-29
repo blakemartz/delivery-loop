@@ -15,6 +15,11 @@
 #                            matches nobody). Anything else is untrusted: a
 #                            missing or null association, CONTRIBUTOR, NONE, a
 #                            deleted author.
+#   gh_patch_iteration($viewer)
+#                          — `gh pr view --json comments` → the highest
+#                            `Patch iteration: n/m` among the comments by trusted
+#                            authors, 0 when there is none (§4.2 `patch_iteration`;
+#                            forge-verdict.jq).
 #   gh_reviews($viewer)    — `gh pr view --json reviews,comments` →
 #                            [{author, verdict, body, at, commit, trusted}]:
 #                            every formal review, then every verdict-headed comment
@@ -33,7 +38,7 @@
 #   gh_approved_head_sha   — the same → the head its latest approval names, standing
 #                            or not (a dismissed review included), or null (§4.2
 #                            `approved_head_sha`; forge-verdict.jq).
-#                            Each of the five takes $viewer; without it (the
+#                            Each of the six takes $viewer; without it (the
 #                            0-arity forms, gh_pr/1) the viewer is unknown.
 #   gh_comments            — `gh pr view --json comments` → [{author, body, at, url}]
 #   gh_merged_since($t)    — keep list elements whose `mergedAt` ≥ ISO-8601 $t
@@ -93,12 +98,6 @@ def gh_task_id($graph_backend):
     // _first($head | capture("^task/(?<id>[0-9]+)-").id)
     | if . != null and is_node_id then . else null end;
 
-# Highest `Patch iteration: n/m` across the PR comments (0 if none).
-def gh_patch_iteration:
-  [ (.comments // [])[] | .body | _lines[]
-    | capture("^[ \t]*Patch iteration:[ \t]*(?<n>[0-9]+)[ \t]*/[ \t]*[0-9]+").n | tonumber ]
-  | max // 0;
-
 # §4.2 trust, from what `gh pr view --json reviews,comments` carries. Fail
 # closed: only the three associations, gh's own `viewerDidAuthor`, or the
 # authenticated login make an author trusted.
@@ -106,6 +105,11 @@ def gh_trusted($viewer):
   ((.authorAssociation // "") | is_enum(["OWNER", "MEMBER", "COLLABORATOR"]))
   or .viewerDidAuthor == true
   or (($viewer // "") != "" and ((.author // {}) | .login? // "") == $viewer);
+
+# Highest `Patch iteration: n/m` across the PR comments by trusted authors (0 if none).
+def gh_patch_iteration($viewer):
+  [ (.comments // [])[] | {body: (.body // ""), trusted: gh_trusted($viewer)} ] | patch_iteration;
+def gh_patch_iteration: gh_patch_iteration("");
 
 # A trusted review or comment carries a `Reviewed-Head: <sha>` line equal to the head.
 def gh_reviewed_at_head($viewer):
@@ -154,7 +158,7 @@ def gh_pr($graph_backend; $viewer):
       checks: gh_checks,
       task_id: gh_task_id($graph_backend),
       labels: $labels,
-      patch_iteration: gh_patch_iteration,
+      patch_iteration: gh_patch_iteration($viewer),
       reviewed_at_head: gh_reviewed_at_head($viewer),
       approved_at_head: gh_approved_at_head($viewer),
       verdict_at_head: gh_verdict_at_head($viewer),

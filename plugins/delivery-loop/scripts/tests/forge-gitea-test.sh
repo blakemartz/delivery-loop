@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for forge.sh + backends/forge-gitea.sh (docs/delivery_graph_spec.md §7,
 # §4.2–§4.3): golden cases GC28 (gitea), GC29, GC30, GC32, GC67 (gitea), GC76 and GC81
-# (gitea: verdicts count only from trusted authors), plus
+# (gitea: verdicts and patch iterations count only from trusted authors), plus
 # FORGE_DRY_RUN request assertions (§7.2), origin derivation, and a smoke test of
 # every other §7.1 op.
 #
@@ -676,6 +676,31 @@ got=$(jq -c -L "$here/../lib" -L "$here/../backends" --argjson c "$(gt_both "$(b
 rc=0; out="$got"; err=""
 expect "GC81: review authors and authors of verdict or trailer comments are looked up; pr-reviews marks each entry" \
   '[ "$got" = "[[\"plain\",\"r\",\"x\"],[[\"r\",\"request-changes\",true],[\"x\",\"approve\",false],[\"ghost\",\"approve\",false]]]" ]'
+# `patch_iteration` follows the same trust rule (§4.2): a `Patch iteration: n/3`
+# comment counts only when its author is in `trusted`.
+gt_iter() { # <name> <comments json> <trusted json> <want>
+  got=$(jq -r -L "$here/../lib" -L "$here/../backends" --arg h "$H" --argjson c "$2" --argjson t "$3" \
+    'include "forge-gitea";
+     {pr: {number: 1, html_url: "u", state: "open", merged: false, mergeable: true, body: "",
+           head: {ref: "h", sha: $h}, base: {ref: "main"}, labels: [], user: {login: "a"}},
+      statuses: [], comments: $c, reviews: []} + (if $t == null then {} else {trusted: $t} end)
+     | gt_pr("local") | .patch_iteration' <<<null)
+  rc=0; out="$got"; err=""; want="$4"
+  expect "GC81: patch_iteration, $1 -> $want" '[ "$got" = "$want" ]'
+}
+gt_pic() { jq -cn --arg n "$1" --arg u "$2" '{body: "Patch iteration: \($n)/3\n\nDone.", user: {login: $u}}'; }
+gt_pics() { printf '%s\n' "$@" | jq -cs .; }
+gt_iter "a trusted 2/3, then an untrusted 3/3" "$(gt_pics "$(gt_pic 2 r)" "$(gt_pic 3 x)")" '["r"]' 2
+gt_iter "a trusted 2/3, then a trusted 3/3" "$(gt_pics "$(gt_pic 2 r)" "$(gt_pic 3 x)")" '["r", "x"]' 3
+gt_iter "an untrusted 3/3 alone" "$(gt_pics "$(gt_pic 3 x)")" '["r"]' 0
+gt_iter "nobody trusted (an empty list)" "$(gt_pics "$(gt_pic 2 r)")" '[]' 0
+gt_iter "no trust information at all (fail closed)" "$(gt_pics "$(gt_pic 2 r)")" null 0
+gt_iter "a 3/3 with no user (a deleted account) never matches the placeholder login" \
+  "$(gt_pics "$(gt_pic 2 r)" "$(jq -c '.user = null' <<<"$(gt_pic 3 x)")")" '["r", "ghost", ""]' 2
+got=$(jq -c -L "$here/../lib" -L "$here/../backends" --argjson c "$(gt_pics "$(gt_pic 3 p)" '{"body":"thanks","user":{"login":"chatter"}}' "$(jq -c '.user = null' <<<"$(gt_pic 3 x)")")" \
+  'include "forge-gitea"; gt_trust_candidates($c)' <<<'[]')
+rc=0; out="$got"; err=""
+expect "GC81: the author of a patch-iteration comment is looked up; a plain comment's and a user-less one are not" '[ "$got" = "[\"p\"]" ]'
 
 # GC81 through the adapter (curl shim): PR 101 is approved at its head by
 # `reviewer` (write access in permissions.json); the authenticated user is
@@ -685,8 +710,8 @@ PERM="GET $R/collaborators"
 reset
 run -- pr-view 101
 expect "GC81: an APPROVED review at the head by a user with write access counts" '[ "$rc" = 0 ] && [ "$(heads)" = "[true,\"approve\",true,\"$(sha 101)\"]" ]'
-expect "GC81: the reviewer's permission is read once; authors of plain comments are not looked up" \
-  '[ "$(log_count "$PERM/reviewer/permission ")" = 1 ] && [ "$(log_count "$PERM/")" = 1 ] && [ "$(log_count "GET $B/user ")" = 1 ]'
+expect "GC81: the reviewer's and the patch-iteration author's permissions are read once each; authors of plain comments are not looked up" \
+  '[ "$(log_count "$PERM/reviewer/permission ")" = 1 ] && [ "$(log_count "$PERM/astra/permission ")" = 1 ] && [ "$(log_count "$PERM/")" = 2 ] && [ "$(log_count "GET $B/user ")" = 1 ]'
 for how in read none 404; do
   reset
   echo "$how" > "$tmp/state/perm-reviewer"
@@ -736,7 +761,47 @@ expect "GC81: the same comment by a user without write access (another account i
 reset
 run -- pr-list
 expect "GC81: pr-list looks each author up once for the whole list" \
-  '[ "$rc" = 0 ] && [ "$(log_count "$PERM/reviewer/permission ")" = 1 ] && [ "$(log_count "GET $B/user ")" = 1 ]'
+  '[ "$rc" = 0 ] && [ "$(log_count "$PERM/reviewer/permission ")" = 1 ] && [ "$(log_count "$PERM/astra/permission ")" = 1 ] && [ "$(log_count "GET $B/user ")" = 1 ]'
+# PR 101 carries `Patch iteration: 1/3` and `2/3` by astra (owner). A forged
+# 3/3 by mallory (no permission entry: 404) does not move patch_iteration; it
+# counts once mallory has write access, and astra's stop counting without it.
+forged='{"id": 99, "user": {"id": 66, "login": "mallory", "username": "mallory"}, "body": "Patch iteration: 3/3", "created_at": "2026-11-08T12:00:00Z", "updated_at": "2026-11-08T12:00:00Z"}'
+reset
+echo "$forged" > "$tmp/state/posted-comments-101.json"
+run -- pr-view 101
+expect "GC81: an untrusted 'Patch iteration: 3/3' comment leaves patch_iteration at the trusted 2; its author is looked up once" \
+  '[ "$rc" = 0 ] && jq_true ".patch_iteration == 2" && [ "$(log_count "$PERM/mallory/permission ")" = 1 ]'
+for how in read none; do
+  reset
+  echo "$forged" > "$tmp/state/posted-comments-101.json"
+  echo "$how" > "$tmp/state/perm-mallory"
+  run -- pr-view 101
+  expect "GC81: that author's permission reads '$how' -> still patch_iteration 2" '[ "$rc" = 0 ] && jq_true ".patch_iteration == 2"'
+done
+reset
+echo "$forged" > "$tmp/state/posted-comments-101.json"
+echo 403 > "$tmp/state/perm-mallory"
+run -- pr-view 101
+expect "GC81: that author's permission unreadable (403) -> ignored (fail closed), exit 0, one note on stderr" \
+  '[ "$rc" = 0 ] && jq_true ".patch_iteration == 2" && [ "$(grep -c "not readable with this token" <<<"$err")" = 1 ]'
+reset
+echo "$forged" > "$tmp/state/posted-comments-101.json"
+run -- pr-list
+expect "GC81: ... and in pr-list" '[ "$rc" = 0 ] && jq_true "map(select(.number == 101))[0].patch_iteration == 2"'
+reset
+echo "$forged" > "$tmp/state/posted-comments-101.json"
+echo write > "$tmp/state/perm-mallory"
+run -- pr-view 101
+expect "GC81: a trusted 'Patch iteration: 3/3' comment counts -> patch_iteration 3" '[ "$rc" = 0 ] && jq_true ".patch_iteration == 3"'
+reset
+echo read > "$tmp/state/perm-astra"
+run -- pr-view 101
+expect "GC81: the iteration comments' own author without write access -> patch_iteration 0" '[ "$rc" = 0 ] && jq_true ".patch_iteration == 0"'
+reset
+echo 500 > "$tmp/state/perm-astra"
+run -- pr-view 101
+expect "GC81: the lookup of a patch-iteration author fails outright -> exit 1, no PR printed" \
+  '[ "$rc" = 1 ] && [ -z "$out" ] && grep -qF "astra" <<<"$err"'
 
 if [ "$fails" -ne 0 ]; then
   echo "forge-gitea tests FAILED" >&2

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for forge.sh + backends/forge-gitlab.sh (docs/delivery_graph_spec.md §7,
 # §4.2–§4.3): golden cases GC28 (gitlab), GC29, GC30, GC31, GC32, GC67 (gitlab),
-# GC81 (gitlab: verdicts count only from trusted authors)
+# GC81 (gitlab: verdicts and patch iterations count only from trusted authors)
 # and GC59 (forge.sh part), plus FORGE_DRY_RUN request assertions (§7.2), origin
 # derivation, and a smoke test of every other §7.1 op.
 #
@@ -214,6 +214,33 @@ got=$(gljq -c 'include "forge-gitlab"; gl_trust_candidates({approved_by: [{user:
 rc=0; out="$got"; err=""
 expect "GC81: only approvers and authors of verdict or trailer notes are looked up, each with an id" \
   '[ "$got" = "[{\"id\":3,\"username\":\"x\"},{\"id\":5,\"username\":\"plain\"},{\"id\":9,\"username\":\"appr\"}]" ]'
+# `patch_iteration` follows the same trust rule (§4.2): a `Patch iteration: n/3`
+# note counts only when its author is in `trusted`.
+gl_iter() { # <name> <notes json> <trusted json> <want>
+  got=$(gljq -r --arg h "$GH" --argjson n "$2" --argjson t "$3" 'include "forge-gitlab";
+    {mr: {iid: 1, web_url: "u", state: "opened", source_branch: "h", target_branch: "main", sha: $h,
+          detailed_merge_status: "mergeable", description: "", labels: [], author: {username: "a"}},
+     notes: $n} + (if $t == null then {} else {trusted: $t} end)
+    | gl_pr("local") | .patch_iteration' <<<null)
+  rc=0; out="$got"; err=""; want="$4"
+  expect "GC81: patch_iteration, $1 -> $want" '[ "$got" = "$want" ]'
+}
+pn() { jq -cn --arg n "$1" --arg u "$2" '{body: "Patch iteration: \($n)/3\n\nDone.", system: false, author: {id: 3, username: $u}, created_at: "2026-11-08T15:00:00.000Z"}'; }
+gl_iter "a trusted 2/3, then an untrusted 3/3" "$(notes "$(pn 2 r)" "$(pn 3 x)")" '["r"]' 2
+gl_iter "a trusted 2/3, then a trusted 3/3" "$(notes "$(pn 2 r)" "$(pn 3 x)")" '["r", "x"]' 3
+gl_iter "an untrusted 3/3 alone" "$(notes "$(pn 3 x)")" '["r"]' 0
+gl_iter "nobody trusted (an empty list)" "$(notes "$(pn 2 r)")" '[]' 0
+gl_iter "no trust information at all (fail closed)" "$(notes "$(pn 2 r)")" null 0
+gl_iter "a 3/3 whose author has no username never matches" \
+  "$(notes "$(pn 2 r)" "$(jq -c '.author = {id: 4}' <<<"$(pn 3 x)")")" '["r", "ghost", ""]' 2
+gl_iter "a 3/3 with no author (a deleted account) never matches the placeholder login" \
+  "$(notes "$(pn 2 r)" "$(jq -c '.author = null' <<<"$(pn 3 x)")")" '["r", "ghost"]' 2
+gl_iter "a trusted author's 3/3 system note is not a comment" "$(notes "$(pn 2 r)" "$(jq -c '.system = true' <<<"$(pn 3 r)")")" '["r"]' 2
+got=$(gljq -c 'include "forge-gitlab"; gl_trust_candidates(null)' \
+  <<<"$(notes "$(pn 3 p)" "$(jq -c '.body = "thanks" | .author.id = 4' <<<"$(pn 3 chatter)")" "$(jq -c '.author = {username: "noid"}' <<<"$(pn 3 noid)")" "$(jq -c '.system = true | .author.id = 6' <<<"$(pn 3 sys)")")")
+rc=0; out="$got"; err=""
+expect "GC81: the author of a patch-iteration note is looked up; a plain note's, an id-less one and a system note's are not" \
+  '[ "$got" = "[{\"id\":3,\"username\":\"p\"}]" ]'
 
 expect "GC28: system notes are not comments (201: patch_iteration 2 from human notes)" '[ "$(jq -s -r ".[0].patch_iteration" "$tmp/gc28.jsonl")" = 2 ]'
 expect "§4.3: Closes #N ignored off the github graph; legacy head task/16-… -> \"16\"" \
@@ -651,8 +678,8 @@ MEM="GET $R/members/all"
 reset
 run -- pr-view 201
 expect "GC81: a Developer's APPROVE note at the head counts" '[ "$rc" = 0 ] && [ "$(heads)" = "[true,\"approve\",true,\"$(sha 201)\"]" ]'
-expect "GC81: the verdict author's membership is read once, by user id; other note authors are not looked up" \
-  '[ "$(log_count "$MEM/9 ")" = 1 ] && [ "$(log_count "$MEM/")" = 1 ] && [ "$(log_count "GET $B/user ")" = 1 ]'
+expect "GC81: the verdict author's and the patch-iteration author's memberships are read once each, by user id" \
+  '[ "$(log_count "$MEM/9 ")" = 1 ] && [ "$(log_count "$MEM/5 ")" = 1 ] && [ "$(log_count "$MEM/")" = 2 ] && [ "$(log_count "GET $B/user ")" = 1 ]'
 for how in 404 reporter blocked no-level; do
   reset
   echo "$how" > "$tmp/state/member-9"
@@ -696,7 +723,41 @@ expect "GC81: pr-reviews marks that note trusted:false" '[ "$rc" = 0 ] && jq_tru
 reset
 run -- pr-list
 expect "GC81: pr-list looks each author up once for the whole list" \
-  '[ "$rc" = 0 ] && [ "$(log_count "$MEM/9 ")" = 1 ] && [ "$(log_count "GET $B/user ")" = 1 ]'
+  '[ "$rc" = 0 ] && [ "$(log_count "$MEM/9 ")" = 1 ] && [ "$(log_count "$MEM/5 ")" = 1 ] && [ "$(log_count "GET $B/user ")" = 1 ]'
+# MR 201 carries `Patch iteration: 1/3` and `2/3` by astra (id 5, a Maintainer).
+# A forged 3/3 by mallory (id 66, no member: 404) does not move patch_iteration;
+# it counts once mallory is a Developer, and astra's stop counting without the role.
+forged='{"id": 3999, "type": null, "body": "Patch iteration: 3/3", "author": {"id": 66, "username": "mallory"}, "created_at": "2026-11-05T09:00:00.000Z", "system": false}'
+reset
+echo "$forged" > "$tmp/state/posted-notes-201.json"
+run -- pr-view 201
+expect "GC81: an untrusted 'Patch iteration: 3/3' note leaves patch_iteration at the trusted 2; its author is looked up once" \
+  '[ "$rc" = 0 ] && jq_true ".patch_iteration == 2" && [ "$(log_count "$MEM/66 ")" = 1 ]'
+reset
+echo "$forged" > "$tmp/state/posted-notes-201.json"
+echo 403 > "$tmp/state/member-66"
+run -- pr-view 201
+expect "GC81: that author's membership unreadable (403) -> ignored (fail closed), exit 0, one note on stderr" \
+  '[ "$rc" = 0 ] && jq_true ".patch_iteration == 2" && [ "$(grep -c "project members are not readable" <<<"$err")" = 1 ]'
+reset
+echo "$forged" > "$tmp/state/posted-notes-201.json"
+run -- pr-list
+expect "GC81: ... and in pr-list" '[ "$rc" = 0 ] && jq_true "map(select(.number == 201))[0].patch_iteration == 2"'
+reset
+jq -c '.author = {id: 9, username: "reviewer"}' <<<"$forged" > "$tmp/state/posted-notes-201.json"
+run -- pr-view 201
+expect "GC81: a trusted 'Patch iteration: 3/3' note (a Developer's) counts -> patch_iteration 3" '[ "$rc" = 0 ] && jq_true ".patch_iteration == 3"'
+for how in 404 reporter blocked no-level; do
+  reset
+  echo "$how" > "$tmp/state/member-5"
+  run -- pr-view 201
+  expect "GC81: the iteration notes' own author's membership reads '$how' -> patch_iteration 0" '[ "$rc" = 0 ] && jq_true ".patch_iteration == 0"'
+done
+reset
+echo 500 > "$tmp/state/member-5"
+run -- pr-view 201
+expect "GC81: the member lookup of a patch-iteration author fails outright -> exit 1, no PR printed" \
+  '[ "$rc" = 1 ] && [ -z "$out" ] && grep -qE "member 5 |members/all/5 " <<<"$err"'
 
 if [ "$fails" -ne 0 ]; then
   echo "forge-gitlab tests FAILED" >&2

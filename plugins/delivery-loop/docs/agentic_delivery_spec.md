@@ -533,7 +533,7 @@ every label it would create: it accepts only that documented output from
 (`open` \| `merged` \| `closed`), `head`, `base`, `head_sha`, `mergeable`
 (`clean` \| `conflicting` \| `blocked` \| `unknown`; `unknown` is re-polled, never
 merged), `checks` (`success` \| `pending` \| `failure` \| `none`), `task_id`
-(§10), `labels`, `patch_iteration` (the highest `Patch iteration: n/3` comment),
+(§10), `labels`, `patch_iteration` (the highest `Patch iteration: n/3` comment by a trusted author),
 `reviewed_at_head`, `approved_at_head`, `verdict_at_head` and
 `approved_head_sha` (§10), `agent` (the `agent-authored`
 label), `author`.
@@ -558,7 +558,7 @@ authoritative contract.
 * `pr-merge` exits 0 only once a re-read shows the PR merged (on github it also disables an auto-merge gh enabled instead of merging, and exits 1).
 * `pr-create --label` applies existing labels only and never creates one; each value is exactly one label (a name holding a newline or CR is refused everywhere, a comma on github and gitlab, a `"` on github). On github the labels are a second request after the create: if it fails, the adapter exits 1 naming the created PR's URL, and the caller recovers it with `pr-find --head` rather than opening a duplicate.
 * Self-review rejection falls back to a comment-form verdict (§13.2).
-* A verdict, formal or comment-form, counts only from a trusted author (the authenticated account, or one with write access); where trust cannot be determined the verdict does not count (§13.2).
+* A verdict, formal or comment-form, counts only from a trusted author (the authenticated account, or one with write access); where trust cannot be determined the verdict does not count (§13.2). A `Patch iteration: n/3` comment counts towards `patch_iteration` under the same rule, so a comment forged by an outsider cannot use up a PR's patch budget.
 * Merge style: GitLab's project-level merge method decides what a non-squash merge produces, and Gitea refuses (405) a merge style the repo disallows. So `PROMOTE_MERGE_METHOD=merge` requires merge commits to be enabled on the forge (§17, runbook §2).
 
 ## 17. Branch flow & promotion

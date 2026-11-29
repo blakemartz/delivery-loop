@@ -108,12 +108,15 @@
 #   - trust (§4.2, GC81): a review or comment counts towards
 #     `reviewed_at_head`, `verdict_at_head`, `approved_at_head` and
 #     `approved_head_sha` only when its author is trusted, and `pr-reviews`
-#     marks every entry `trusted`. An author is trusted when it is the
+#     marks every entry `trusted`. `patch_iteration` follows the same rule: a
+#     `Patch iteration: n/m` comment by an untrusted author is ignored. An
+#     author is trusted when it is the
 #     authenticated user (GET /user, once per call, matched by login) or has
 #     write access to the repository: GET /collaborators/{login}/permission
 #     answering 200 with `permission` `write`, `admin` or `owner`. Each author
 #     is looked up once per call, and only the authors of reviews and of
-#     comments that are verdict-headed or carry a `Reviewed-Head:` line.
+#     comments that are verdict-headed or carry a `Reviewed-Head:` or
+#     `Patch iteration: n/m` line.
 #     Fail closed: an author with no login, a 404 (no such user), a 403, or a
 #     200 naming any other permission (`read`, `none`, absent) is untrusted.
 #     That route answers 403 unless the token's user is a site admin, an admin
@@ -417,7 +420,7 @@ trusted_authors() {
       elif [ "$code" = 403 ]; then
         if [ -z "$perms_unreadable" ]; then
           perms_unreadable=1
-          echo "forge-gitea: repository permissions of other users are not readable with this token (HTTP 403: $(err_msg)); verdicts by anyone but the authenticated user are untrusted (the lookup needs repository admin)" >&2
+          echo "forge-gitea: repository permissions of other users are not readable with this token (HTTP 403: $(err_msg)); verdicts and patch-iteration comments by anyone but the authenticated user are untrusted (the lookup needs repository admin)" >&2
         fi
       else
         die_http "GET permission of '$login' on $FORGE_REPO"

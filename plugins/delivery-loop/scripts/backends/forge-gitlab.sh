@@ -96,13 +96,16 @@
 #     is listed as `dismissed`, so it no longer approves its head.
 #   - trust (§4.2, GC81): a note counts towards `reviewed_at_head`,
 #     `verdict_at_head`, `approved_at_head` and `approved_head_sha` only when
-#     its author is trusted, and `pr-reviews` marks every entry `trusted`. An
+#     its author is trusted, and `pr-reviews` marks every entry `trusted`.
+#     `patch_iteration` follows the same rule: a `Patch iteration: n/m` note
+#     by an untrusted author is ignored. An
 #     author is trusted when it is the authenticated user (GET /user, once per
 #     call, matched by id) or a project member, direct or inherited, with at
 #     least the Developer role: GET …/members/all/:user_id answering 200 with
 #     `access_level` >= 30 and, when the answer carries a `state`, `active`.
 #     Each author is looked up once per call, and only the authors of approvals
-#     and of notes that are verdict-headed or carry a `Reviewed-Head:` line.
+#     and of notes that are verdict-headed or carry a `Reviewed-Head:` or
+#     `Patch iteration: n/m` line.
 #     Fail closed: an author with no numeric id or no username, a 404 (not a
 #     member), a 401 or 403 (this token may not read the members: a note on
 #     stderr, once per call), or a 200 without a numeric `access_level` is
@@ -347,7 +350,7 @@ member_trusted() {
     elif [ "$code" = 401 ] || [ "$code" = 403 ]; then
       if [ -z "$members_unreadable" ]; then
         members_unreadable=1
-        echo "forge-gitlab: project members are not readable with this token (HTTP $code: $(err_msg)); verdicts by anyone but the authenticated user are untrusted" >&2
+        echo "forge-gitlab: project members are not readable with this token (HTTP $code: $(err_msg)); verdicts and patch-iteration notes by anyone but the authenticated user are untrusted" >&2
       fi
     else
       die_http "GET member $id of $FORGE_REPO"
