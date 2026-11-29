@@ -5,7 +5,7 @@
       "type": null,
       "body": "added 1 commit",
       "author": {
-        "id": 7,
+        "id": 5,
         "username": "astra",
         "name": "astra",
         "state": "active",
@@ -29,7 +29,7 @@
       "type": null,
       "body": "Patch iteration: 1/3\n\nFixed the edge case.",
       "author": {
-        "id": 7,
+        "id": 5,
         "username": "astra",
         "name": "astra",
         "state": "active",
@@ -53,7 +53,7 @@
       "type": null,
       "body": "## Adversarial review — verdict: REQUEST_CHANGES\n\n1. Missing test.\n\nReviewed-Head: 431af50b5d7da96e30b736611e84871ffb5e65e8",
       "author": {
-        "id": 7,
+        "id": 9,
         "username": "reviewer",
         "name": "reviewer",
         "state": "active",
@@ -77,7 +77,7 @@
       "type": null,
       "body": "Patch iteration: 2/3\n\nAdded the test.",
       "author": {
-        "id": 7,
+        "id": 5,
         "username": "astra",
         "name": "astra",
         "state": "active",
@@ -101,7 +101,7 @@
       "type": null,
       "body": "## Adversarial review — verdict: APPROVE\n\nLooks right.\n\nReviewed-Head: 94e2fd677ab311c6a68d8b3f35db273615e0fb24",
       "author": {
-        "id": 7,
+        "id": 9,
         "username": "reviewer",
         "name": "reviewer",
         "state": "active",
@@ -127,7 +127,7 @@
       "type": null,
       "body": "## Adversarial review — verdict: REQUEST_CHANGES\n\n1. Wrong rule.\n\nReviewed-Head: efcaaa6d34db3e472549c9e3a42602c6cebba26b",
       "author": {
-        "id": 7,
+        "id": 9,
         "username": "reviewer",
         "name": "reviewer",
         "state": "active",
@@ -153,7 +153,7 @@
       "type": null,
       "body": "mentioned in commit 0000000",
       "author": {
-        "id": 7,
+        "id": 5,
         "username": "astra",
         "name": "astra",
         "state": "active",

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for forge.sh + backends/forge-gitlab.sh (docs/delivery_graph_spec.md §7,
-# §4.2–§4.3): golden cases GC28 (gitlab), GC29, GC30, GC31, GC32, GC67 (gitlab)
+# §4.2–§4.3): golden cases GC28 (gitlab), GC29, GC30, GC31, GC32, GC67 (gitlab),
+# GC81 (gitlab: verdicts count only from trusted authors)
 # and GC59 (forge.sh part), plus FORGE_DRY_RUN request assertions (§7.2), origin
 # derivation, and a smoke test of every other §7.1 op.
 #
@@ -106,7 +107,8 @@ gl_at_head() { # <name> <note body> <system: true|false> <want "reviewed approve
   got=$(gljq -r --arg h "$GH" --arg b "$2" --argjson sys "$3" 'include "forge-gitlab";
     {mr: {iid: 1, web_url: "u", state: "opened", source_branch: "h", target_branch: "main", sha: $h,
           detailed_merge_status: "mergeable", description: "", labels: [], author: {username: "a"}},
-     notes: [{body: $b, system: $sys, author: {username: "r"}, created_at: "2026-11-08T15:00:00.000Z"}]}
+     notes: [{body: $b, system: $sys, author: {username: "r"}, created_at: "2026-11-08T15:00:00.000Z"}],
+     trusted: ["r"]}
     | gl_pr("local") | "\(.reviewed_at_head) \(.approved_at_head)"' <<<null)
   rc=0; out="$got"; err=""; want="$4"
   expect "GC28: $1 -> reviewed/approved at head: $want" '[ "$got" = "$want" ]'
@@ -120,11 +122,12 @@ gl_at_head "a system note is no verdict" "$(printf '## Adversarial review — ve
 # verdict_at_head), and a revoked approval does not count: GitLab leaves the
 # APPROVE note behind and records the revocation as the revoking user's system
 # note `unapproved this merge request`.
+# Users r, q and other are trusted (Developer+ members); anyone else is not.
 gl_head_verdict() { # <name> <notes json> <want "reviewed verdict approved approved-head">
   got=$(gljq -r --arg h "$GH" --argjson n "$2" 'include "forge-gitlab";
     {mr: {iid: 1, web_url: "u", state: "opened", source_branch: "h", target_branch: "main", sha: $h,
           detailed_merge_status: "mergeable", description: "", labels: [], author: {username: "a"}},
-     notes: $n}
+     notes: $n, trusted: ["r", "q", "other"]}
     | gl_pr("local") | "\(.reviewed_at_head) \(.verdict_at_head) \(.approved_at_head) \(.approved_head_sha)"' <<<null)
   rc=0; out="$got"; err=""; want="$3"
   expect "GC78: $1 -> reviewed, verdict/approved at head, approved head: $want" '[ "$got" = "$want" ]'
@@ -167,6 +170,51 @@ got=$(gljq -c 'include "forge-gitlab"; gl_reviews({approved_by: []}) | map(.verd
   <<<"$(notes "$(vn REQUEST_CHANGES q 14:00:00.000)" "$(vn APPROVE r 15:00:01.000)" "$(sn "$UN" r 16:00:00.000)" "$(vn APPROVE r 17:00:00.000)")")
 rc=0; out="$got"; err=""
 expect "GC78: pr-reviews lists a revoked approval's note as dismissed" '[ "$got" = "[\"request-changes\",\"dismissed\",\"approve\"]" ]'
+# --- GC81: a verdict counts only from a trusted author (§4.2) -----------------
+# gl_pr reads trust from `trusted`, the usernames the adapter established
+# (the authenticated user, Developer+ members). Here r is trusted and x is not.
+gl_trust() { # <name> <notes json> <trusted json> <want "reviewed verdict approved approved-head">
+  got=$(gljq -r --arg h "$GH" --argjson n "$2" --argjson t "$3" 'include "forge-gitlab";
+    {mr: {iid: 1, web_url: "u", state: "opened", source_branch: "h", target_branch: "main", sha: $h,
+          detailed_merge_status: "mergeable", description: "", labels: [], author: {username: "a"}},
+     notes: $n} + (if $t == null then {} else {trusted: $t} end)
+    | gl_pr("local") | "\(.reviewed_at_head) \(.verdict_at_head) \(.approved_at_head) \(.approved_head_sha)"' <<<null)
+  rc=0; out="$got"; err=""; want="$4"
+  expect "GC81: $1 -> reviewed, verdict/approved at head, approved head: $want" '[ "$got" = "$want" ]'
+}
+GO=bbbbbbb000000000000000000000000000000000
+older() { jq -c --arg o "$GO" '.body |= sub("Reviewed-Head: .*"; "Reviewed-Head: \($o)")'; }
+gl_trust "an untrusted APPROVE note at the head" "$(notes "$(vn APPROVE x 15:00:00.000)")" '["r"]' "false null false null"
+gl_trust "an untrusted REQUEST_CHANGES note at the head sets no verdict" "$(notes "$(vn REQUEST_CHANGES x 15:00:00.000)")" '["r"]' "false null false null"
+gl_trust "a trusted REQUEST_CHANGES note at the head" "$(notes "$(vn REQUEST_CHANGES r 15:00:00.000)")" '["r"]' "true request-changes false null"
+gl_trust "a trusted APPROVE note at the head" "$(notes "$(vn APPROVE r 15:00:00.000)")" '["r"]' "true approve true $GH"
+gl_trust "a trusted approve, then an untrusted request-changes: the approve stands" \
+  "$(notes "$(vn APPROVE r 15:00:00.000)" "$(vn REQUEST_CHANGES x 16:00:00.000)")" '["r"]' "true approve true $GH"
+gl_trust "a trusted request-changes, then an untrusted approve: the request-changes stands" \
+  "$(notes "$(vn REQUEST_CHANGES r 15:00:00.000)" "$(vn APPROVE x 16:00:00.000)")" '["r"]' "true request-changes false null"
+gl_trust "a trusted approve at an older head, an untrusted approve at the head: the approved head is the older one" \
+  "$(notes "$(older <<<"$(vn APPROVE r 15:00:00.000)")" "$(vn APPROVE x 16:00:00.000)")" '["r"]' "false null false $GO"
+gl_trust "nobody trusted (an empty list)" "$(notes "$(vn APPROVE r 15:00:00.000)")" '[]' "false null false null"
+gl_trust "no trust information at all (fail closed)" "$(notes "$(vn APPROVE r 15:00:00.000)")" null "false null false null"
+gl_trust "a note whose author has no username never matches" \
+  "$(notes "$(jq -c '.author = {id: 4}' <<<"$(vn APPROVE r 15:00:00.000)")")" '["r", "ghost", ""]' "false null false null"
+gl_trust "a note with no author (a deleted account) never matches the placeholder login" \
+  "$(notes "$(jq -c '.author = null' <<<"$(vn APPROVE r 15:00:00.000)")")" '["ghost"]' "false null false null"
+got=$(gljq -c 'include "forge-gitlab"; gl_reviews({approved_by: [{user: {id: 1, username: "x"}}, {user: {id: 2, username: "r"}}]}; ["r"]) | map([.author, .verdict, .trusted])' \
+  <<<"$(notes "$(vn APPROVE x 15:00:00.000)" "$(vn REQUEST_CHANGES r 16:00:00.000)")")
+rc=0; out="$got"; err=""
+expect "GC81: pr-reviews lists untrusted approvals and notes, marked trusted:false" \
+  '[ "$got" = "[[\"x\",\"approve\",false],[\"r\",\"approve\",true],[\"x\",\"approve\",false],[\"r\",\"request-changes\",true]]" ]'
+got=$(gljq -c 'include "forge-gitlab"; gl_trust_candidates({approved_by: [{user: {id: 9, username: "appr"}}]})' \
+  <<<"$(notes "$(jq -c '.author.id = 3' <<<"$(vn APPROVE x 15:00:00.000)")" \
+              "$(jq -c '.author.id = 4 | .body = "thanks"' <<<"$(vn APPROVE chatter 15:00:00.000)")" \
+              "$(jq -c '.author.id = 5 | .body = "seen\n\nReviewed-Head: abc"' <<<"$(vn APPROVE plain 15:00:00.000)")" \
+              "$(jq -c '.author.id = 6' <<<"$(sn "$UN" sys 15:00:00.000)")" \
+              "$(vn APPROVE noid 15:00:00.000)")")
+rc=0; out="$got"; err=""
+expect "GC81: only approvers and authors of verdict or trailer notes are looked up, each with an id" \
+  '[ "$got" = "[{\"id\":3,\"username\":\"x\"},{\"id\":5,\"username\":\"plain\"},{\"id\":9,\"username\":\"appr\"}]" ]'
+
 expect "GC28: system notes are not comments (201: patch_iteration 2 from human notes)" '[ "$(jq -s -r ".[0].patch_iteration" "$tmp/gc28.jsonl")" = 2 ]'
 expect "§4.3: Closes #N ignored off the github graph; legacy head task/16-… -> \"16\"" \
   '[ "$(jq -s -r ".[1].task_id" "$tmp/gc28.jsonl")" = 16 ]'
@@ -515,7 +563,7 @@ expect "pr-find filters source_branch server-side (URL-encoded)" \
   'log_line "GET $M?state=opened&source_branch=task%2Fplan-lint--rules&order_by=created_at&sort=asc&per_page=100&page=1 token=$TOKEN"'
 run -- pr-reviews 201
 expect "pr-reviews -> the approval, then the verdict notes, with commits from their trailers" \
-  '[ "$rc" = 0 ] && jq_true "map(.verdict) == [\"approve\", \"request-changes\", \"approve\"] and .[0].author == \"reviewer\" and .[0].at == \"2026-11-05T09:01:00.000Z\" and .[2].commit == \"$(sha 201)\" and (.[0] | keys) == [\"at\",\"author\",\"body\",\"commit\",\"verdict\"]"'
+  '[ "$rc" = 0 ] && jq_true "map(.verdict) == [\"approve\", \"request-changes\", \"approve\"] and .[0].author == \"reviewer\" and .[0].at == \"2026-11-05T09:01:00.000Z\" and .[2].commit == \"$(sha 201)\" and (.[0] | keys) == [\"at\",\"author\",\"body\",\"commit\",\"trusted\",\"verdict\"] and all(.[]; .trusted == true)"'
 expect "pr-reviews reads GET …/approvals and every page of notes" 'log_line "GET $M/201/approvals token=$TOKEN" && log_has "201/$NOTES&page=3 "'
 run -- pr-comment 201 --body-file "$tmp/body.md"
 expect "pr-comment -> posted, url is the note anchor" '[ "$rc" = 0 ] && jq_true ".posted == true and (.url | endswith(\"/-/merge_requests/201#note_9001\"))"'
@@ -594,6 +642,61 @@ run GITLAB_TOKEN= FORGE_DRY_RUN=1 -- pr-create --head h --base b --title T --bod
 expect "GC59: … also under FORGE_DRY_RUN (nothing printed)" '[ "$rc" = 1 ] && [ -z "$out" ] && [ ! -s "$tmp/state/log" ]'
 run GRAPH_BACKEND=github -- pr-view 201
 expect "GC40 via forge.sh: GRAPH_BACKEND=github with FORGE=gitlab -> exit 1, no request" '[ "$rc" = 1 ] && [ ! -s "$tmp/state/log" ]'
+
+# --- GC81: trust through the adapter (curl shim) ------------------------------
+# MR 201 is approved at its head by `reviewer` (id 9, a Developer in
+# members.json); the authenticated user is shim-user (id 7).
+heads() { jq -c '[.reviewed_at_head, .verdict_at_head, .approved_at_head, .approved_head_sha]' <<<"$out"; }
+MEM="GET $R/members/all"
+reset
+run -- pr-view 201
+expect "GC81: a Developer's APPROVE note at the head counts" '[ "$rc" = 0 ] && [ "$(heads)" = "[true,\"approve\",true,\"$(sha 201)\"]" ]'
+expect "GC81: the verdict author's membership is read once, by user id; other note authors are not looked up" \
+  '[ "$(log_count "$MEM/9 ")" = 1 ] && [ "$(log_count "$MEM/")" = 1 ] && [ "$(log_count "GET $B/user ")" = 1 ]'
+for how in 404 reporter blocked no-level; do
+  reset
+  echo "$how" > "$tmp/state/member-9"
+  run -- pr-view 201
+  expect "GC81: the APPROVE author's membership reads '$how' -> untrusted: not reviewed, not approved at head" \
+    '[ "$rc" = 0 ] && [ -z "$err" ] && [ "$(heads)" = "[false,null,false,null]" ]'
+done
+reset
+echo 403 > "$tmp/state/member-9"
+run -- pr-view 201
+expect "GC81: members unreadable (403) -> untrusted (fail closed), exit 0, one note on stderr" \
+  '[ "$rc" = 0 ] && [ "$(heads)" = "[false,null,false,null]" ] && [ "$(grep -c "project members are not readable" <<<"$err")" = 1 ]'
+run -- pr-reviews 201
+expect "GC81: pr-reviews still lists the approval and the notes, marked trusted:false" \
+  '[ "$rc" = 0 ] && jq_true "map(.verdict) == [\"approve\", \"request-changes\", \"approve\"] and all(.[]; .trusted == false)"'
+for how in 500 transport; do
+  reset
+  echo "$how" > "$tmp/state/member-9"
+  run -- pr-view 201
+  expect "GC81: the member lookup fails outright ($how) -> exit 1, no PR printed (never 'nobody is trusted')" \
+    '[ "$rc" = 1 ] && [ -z "$out" ] && grep -qE "member 9 |members/all/9 " <<<"$err"'
+done
+reset
+echo 500 > "$tmp/state/viewer-id"
+run -- pr-view 201
+expect "GC81: GET /user fails -> exit 1, no PR printed" '[ "$rc" = 1 ] && [ -z "$out" ] && grep -qF "GET /user" <<<"$err"'
+# The authenticated user's own verdict note counts with no member lookup; the
+# same note is untrusted once another account is the authenticated one.
+printf 'One blocker.\n' > "$tmp/t-rc.md"
+reset
+run -- pr-review 202 request-changes --sha "$(sha 202)" --body-file "$tmp/t-rc.md"
+run -- pr-view 202
+expect "GC81: the authenticated user's REQUEST_CHANGES note at the head -> verdict_at_head request-changes, no member lookup" \
+  '[ "$rc" = 0 ] && [ "$(heads)" = "[true,\"request-changes\",false,null]" ] && [ "$(log_count "$MEM/")" = 0 ]'
+echo 70 > "$tmp/state/viewer-id"
+run -- pr-view 202
+expect "GC81: the same note by a non-member (another account is authenticated) -> no verdict at head" \
+  '[ "$rc" = 0 ] && [ "$(heads)" = "[false,null,false,null]" ] && [ "$(log_count "$MEM/7 ")" = 1 ]'
+run -- pr-reviews 202
+expect "GC81: pr-reviews marks that note trusted:false" '[ "$rc" = 0 ] && jq_true "length == 1 and .[0].verdict == \"request-changes\" and .[0].trusted == false"'
+reset
+run -- pr-list
+expect "GC81: pr-list looks each author up once for the whole list" \
+  '[ "$rc" = 0 ] && [ "$(log_count "$MEM/9 ")" = 1 ] && [ "$(log_count "GET $B/user ")" = 1 ]'
 
 if [ "$fails" -ne 0 ]; then
   echo "forge-gitlab tests FAILED" >&2

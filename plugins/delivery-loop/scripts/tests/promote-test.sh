@@ -2,7 +2,8 @@
 # Tests for promote.sh and tick-merge.sh (docs/delivery_graph_spec.md §9, §10):
 # golden cases GC49, GC50, GC51, GC52, GC39 (the tick-merge refusal), GC77 (the
 # tick-merge refusal of a head no verdict covers, issue #102), GC78 (its refusal
-# of an approve that a request-changes at the same head superseded, issue #115)
+# of an approve that a request-changes at the same head superseded, issue #115),
+# GC81 (its refusal of an approve by an untrusted author, issue #128)
 # and GC59
 # (the promote.sh part) — §17 row E4 — plus the merged-result gate of
 # tick-merge (a PR green alone but red merged with its base is not merged: it
@@ -268,7 +269,7 @@ eq "conf case (promote): the tree's conf wins; caller env/conf values do not lea
 
 # --- tick-merge ---------------------------------------------------------------------
 M="$tmp/sm"
-for t in x y z w h v c b m p r q s; do
+for t in x y z w h v c b m p r q s u; do
   g "$M" create "{\"id\":\"$t\",\"kind\":\"task\",\"title\":\"task $t\",\"size\":\"S\",\"status\":\"approved\"}"
 done
 g "$M" create '{"id":"pp","kind":"promote","title":"Promote release/x","target_branch":"release/x","promote_to":"main","status":"in-review"}'
@@ -284,7 +285,7 @@ mkpr() {
       statusCheckRollup: [{__typename: "CheckRun", name: "ci", status: "COMPLETED", conclusion: $c}],
       body: "Delivery-Task: \($task)",
       labels: ([{name: "agent-authored"}] + (if $extra == "" then [] else [{name: $extra}] end)),
-      comments: [{body: "## Adversarial review — verdict: APPROVE\n\nReviewed-Head: \($sha)", author: {login: "agent"}}],
+      comments: [{body: "## Adversarial review — verdict: APPROVE\n\nReviewed-Head: \($sha)", author: {login: "agent"}, authorAssociation: "OWNER"}],
       reviews: [], author: {login: "agent"}, closingIssuesReferences: [], mergedAt: null}' \
     "$tmp/shim/prs.json" > "$tmp/shim/prs.new"
   mv "$tmp/shim/prs.new" "$tmp/shim/prs.json"
@@ -304,23 +305,36 @@ mkpr 211 task/y--red "$y_sha" main SUCCESS p
 mkpr 212 task/x--ok "$x_sha" main SUCCESS r
 mkpr 213 task/x--ok "$x_sha" main SUCCESS q
 mkpr 214 task/x--ok "$x_sha" main SUCCESS s
+mkpr 215 task/x--ok "$x_sha" main SUCCESS u
 # 211 is at the patch budget; 212's only verdict is at an older head (y's), so
 # nothing reviewed the head it now has; 213 was approved at that older head and
 # its current head carries only a REQUEST_CHANGES verdict; 214 was approved at
-# its current head and then got a REQUEST_CHANGES verdict at that same head.
+# its current head and then got a REQUEST_CHANGES verdict at that same head;
+# 215's APPROVE at its current head is by an author without write access.
 jq --arg old "$y_sha" --arg cur "$x_sha" '
-  .["211"].comments += [{body: "Patch iteration: 3/3", author: {login: "agent"}}]
-  | .["212"].comments = [{body: "## Adversarial review — verdict: APPROVE\n\nReviewed-Head: \($old)", author: {login: "agent"}}]
-  | .["213"].comments = [{body: "## Adversarial review — verdict: APPROVE\n\nReviewed-Head: \($old)", author: {login: "agent"}},
-                         {body: "## Adversarial review — verdict: REQUEST_CHANGES\n\nReviewed-Head: \($cur)", author: {login: "agent"}}]
-  | .["214"].comments = [{body: "## Adversarial review — verdict: APPROVE\n\nReviewed-Head: \($cur)", author: {login: "agent"},
+  .["211"].comments += [{body: "Patch iteration: 3/3", author: {login: "agent"}, authorAssociation: "OWNER"}]
+  | .["212"].comments = [{body: "## Adversarial review — verdict: APPROVE\n\nReviewed-Head: \($old)", author: {login: "agent"}, authorAssociation: "OWNER"}]
+  | .["213"].comments = [{body: "## Adversarial review — verdict: APPROVE\n\nReviewed-Head: \($old)", author: {login: "agent"}, authorAssociation: "OWNER"},
+                         {body: "## Adversarial review — verdict: REQUEST_CHANGES\n\nReviewed-Head: \($cur)", author: {login: "agent"}, authorAssociation: "OWNER"}]
+  | .["215"].comments = [{body: "## Adversarial review — verdict: APPROVE\n\nReviewed-Head: \($cur)", author: {login: "outsider"},
+                          authorAssociation: "NONE"}]
+  | .["214"].comments = [{body: "## Adversarial review — verdict: APPROVE\n\nReviewed-Head: \($cur)", author: {login: "agent"}, authorAssociation: "OWNER",
                           createdAt: "2026-11-08T15:00:00Z"},
-                         {body: "## Adversarial review — verdict: REQUEST_CHANGES\n\nReviewed-Head: \($cur)", author: {login: "agent"},
+                         {body: "## Adversarial review — verdict: REQUEST_CHANGES\n\nReviewed-Head: \($cur)", author: {login: "agent"}, authorAssociation: "OWNER",
                           createdAt: "2026-11-08T16:00:00Z"}]' \
   "$tmp/shim/prs.json" > "$tmp/shim/prs.new"
 mv "$tmp/shim/prs.new" "$tmp/shim/prs.json"
 
 runs0=$(gate_runs)
+# GC81 (issue #128): an approve verdict counts only from a trusted author. An
+# approved node whose only approve at the head is an outsider's is not merged.
+r tick-merge.sh "$M" -- 215 "$x_sha"
+expect "GC81: approved node, the approve at the head by an untrusted author -> exit 1" \
+  '[ "$rc" = 1 ] && grep -q "PR #215 (u) is approved, but no approve verdict stands at its head" <<<"$err"'
+expect "GC81: untrusted approve at the head -> no merge request" '! log_has "pr merge"'
+eq "GC81: untrusted approve at the head -> nothing on stdout, the node stays approved for reconcile" \
+  '|"approved"' "$out|$(field "$M" u .status)"
+
 r tick-merge.sh "$M" -- 201 "$y_sha"
 expect "GC52: head moved -> exit 1" '[ "$rc" = 1 ] && grep -q "head moved" <<<"$err"'
 expect "GC52: head moved -> no merge request" '! log_has "pr merge"'

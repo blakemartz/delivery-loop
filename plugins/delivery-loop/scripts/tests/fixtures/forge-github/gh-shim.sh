@@ -25,6 +25,8 @@
 #   fail-label-update  — `pr create --label …` creates the PR, prints its URL,
 #                        then fails the label step, as gh does when its second
 #                        (updatePullRequest) request fails (exit 1).
+#   fail-api-user      — `api user` fails (exit 1), as with a token that cannot
+#                        read the authenticated account.
 set -euo pipefail
 
 : "${SHIM_FX:?}" "${SHIM_STATE:?}"
@@ -46,7 +48,11 @@ opt() {
 pick() { jq --arg f "$1" '. as $o | reduce ($f | split(","))[] as $k ({}; .[$k] = $o[$k])'; }
 
 case "${1:-} ${2:-}" in
-  "api user") echo '{"login":"shim-user","id":1}' ;;
+  "api user")
+    if [ -f "$SHIM_STATE/fail-api-user" ]; then
+      echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1
+    fi
+    echo '{"login":"shim-user","id":1}' ;;
   "api -X")   echo '{}' ;;
   "pr view")
     n="$3"; fields=$(opt --json "$@")

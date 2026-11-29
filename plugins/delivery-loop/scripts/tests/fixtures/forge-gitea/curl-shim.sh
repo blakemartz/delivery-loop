@@ -13,6 +13,8 @@
 #                  `state` and `total_count` over the returned page only.
 #   reviews.json   {"<n>": [<PullReview>]}      comments.json {"<n>": [<Comment>]}
 #   files.json     {"<n>": [<ChangedFile>]}
+#   permissions.json {"<login>": "<permission>"}  (GET collaborators/<login>/permission;
+#                  a missing login is no user: 404)
 #   labels.json    {"repo": [<Label>], "orgs": {"<org>": [<Label>]}}  (an owner
 #                  missing from `orgs` is a user: GET /orgs/<it>/labels → 404)
 #                  An issue comment POSTed since the last reset is appended to the
@@ -41,6 +43,13 @@
 #   merge-later        — POST merge gets 405 "Please try again later".
 #   merge-conflict     — POST merge gets 409 (head out of date).
 #   rate-limit-once    — the next request gets a 429 (the switch is consumed).
+#   perm-<login>       — GET collaborators/<login>/permission answers as the
+#                        file's one word says: a permission (`read`, `none`,
+#                        `write`, `admin`, `owner`), `403` (the token's user is
+#                        no repository admin), `404`, `500`, or `transport`
+#                        (curl's own failure: no response, exit 7).
+#   viewer-login       — GET /user answers with the login in the file (default
+#                        shim-user), or, when the file says `500`, with a 500.
 #   org-labels-403     — GET /orgs/<owner>/labels gets Gitea's 403 for a token
 #                        without read:organization (sent for any owner, org or
 #                        user: the scope is checked before the owner is looked up).
@@ -110,7 +119,20 @@ if [ -f "$SHIM_STATE/rate-limit-once" ]; then
   err 429 "rate limit exceeded"
 else
   case "$method $route" in
-    "GET /user") respond 200 '{"id":2,"login":"shim-user","full_name":"","email":"shim-user@noreply.gitea.example.com"}' ;;
+    "GET /user")
+      vl=$(cat "$SHIM_STATE/viewer-login" 2>/dev/null || echo shim-user)
+      if [ "$vl" = 500 ]; then err 500 "internal server error"
+      else respond 200 "$(jq -cn --arg l "$vl" '{id: 2, login: $l, full_name: "", email: "\($l)@noreply.gitea.example.com"}')"; fi ;;
+    GET\ collaborators/*/permission)
+      who="${route#collaborators/}"; who="${who%/permission}"
+      perm=$(cat "$SHIM_STATE/perm-$who" 2>/dev/null || jq -r --arg k "$who" '.[$k] // "404"' "$SHIM_FX/permissions.json")
+      case "$perm" in
+        403)       err 403 "Only admins can query all permissions, repo admins can query all repo permissions, collaborators can query only their own" ;;
+        404)       err 404 "The target couldn't be found." ;;
+        500)       err 500 "internal server error" ;;
+        transport) echo "curl: (7) Failed to connect to gitea.example.com port 443" >&2; exit 7 ;;
+        *) respond 200 "$(jq -cn --arg p "$perm" --arg l "$who" '{permission: $p, role_name: $p, user: {login: $l, username: $l}}')" ;;
+      esac ;;
     "GET /settings/api")
       respond 200 '{"max_response_items":2,"default_paging_num":2,"default_git_trees_per_page":1000,"default_max_blob_size":10485760}' ;;
     "GET labels")

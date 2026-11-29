@@ -16,7 +16,8 @@
 # in-review), GC79 (issue #122, rule 11: an approve verdict at the head of
 # every PR of an in-review task sends it to approved) and GC80 (issue #122,
 # rule 12: a comment verdict at the head of an in-review task's PR flags the
-# task needs-human, once).
+# task needs-human, once) and GC81 (issue #128: rules 10 and 11 plan nothing
+# for a verdict whose author is not trusted).
 #
 # Offline. GC2/GC4/GC6/GC7 reuse the ready fixtures (fixtures/ready/); the other
 # cases are sparse fixtures in fixtures/reconcile/, filled out by expand.jq.
@@ -273,18 +274,18 @@ gt_fpr() { # <reviews json>
   jq -c -L "$lib" -L "$bk" --arg h "$AH" --argjson r "$1" 'include "forge-gitea";
     {pr: {number: 5, html_url: "u", state: "open", merged: false, mergeable: true, body: "Delivery-Task: gc77-forge",
           head: {ref: "h", sha: $h}, base: {ref: "main"}, labels: [{name: "agent-authored"}], user: {login: "a"}},
-     statuses: [], comments: [], reviews: $r} | gt_pr("local")' <<<null
+     statuses: [], comments: [], reviews: $r, trusted: ["r"]} | gt_pr("local")' <<<null
 }
 gl_fpr() { # <notes json>
   jq -c -L "$lib" -L "$bk" --arg h "$AH" --argjson n "$1" 'include "forge-gitlab";
     {mr: {iid: 5, web_url: "u", state: "opened", source_branch: "h", target_branch: "main", sha: $h,
           detailed_merge_status: "mergeable", description: "Delivery-Task: gc77-forge",
-          labels: ["agent-authored"], author: {username: "a"}}, notes: $n} | gl_pr("local")' <<<null
+          labels: ["agent-authored"], author: {username: "a"}}, notes: $n, trusted: ["q", "r"]} | gl_pr("local")' <<<null
 }
 moved='["approved->in-review: PR #5 head moved to aaaaaaa since its approval"]'
 stays='["approved->in-review: PR #5 has no approve verdict at its current head aaaaaaa"]'
-gh_old="{\"state\":\"APPROVED\",\"body\":\"ok\\n\\nReviewed-Head: $AO\",\"author\":{\"login\":\"r\"},\"submittedAt\":\"2026-01-01T00:00:00Z\"}"
-gh_dis="{\"state\":\"DISMISSED\",\"body\":\"ok\\n\\nReviewed-Head: $AH\",\"author\":{\"login\":\"r\"},\"submittedAt\":\"2026-01-02T00:00:00Z\"}"
+gh_old="{\"state\":\"APPROVED\",\"body\":\"ok\\n\\nReviewed-Head: $AO\",\"author\":{\"login\":\"r\"},\"authorAssociation\":\"MEMBER\",\"submittedAt\":\"2026-01-01T00:00:00Z\"}"
+gh_dis="{\"state\":\"DISMISSED\",\"body\":\"ok\\n\\nReviewed-Head: $AH\",\"author\":{\"login\":\"r\"},\"authorAssociation\":\"MEMBER\",\"submittedAt\":\"2026-01-02T00:00:00Z\"}"
 eq "GC77 github: approved at an older head, the approve at the head dismissed -> not a moved head" \
   "$stays" "$(adapter_reason "$(gh_fpr "[$gh_old,$gh_dis]")")"
 eq "GC77 github control: approved at an older head only -> head moved" \
@@ -302,6 +303,43 @@ eq "GC77 gitlab: approved at an older head, the approval of the head revoked -> 
   "$stays" "$(adapter_reason "$(gl_fpr "[$gl_old,$gl_new,$gl_rev]")")"
 eq "GC77 gitlab control: approved at an older head only -> head moved" \
   "$moved" "$(adapter_reason "$(gl_fpr "[$gl_old]")")"
+# GC81 (issue #128): a verdict counts only from a trusted author (§4.2). An
+# APPROVE or a REQUEST_CHANGES at the head by anyone else, normalized by each
+# adapter, leaves an in-review task where it is: rules 10 and 11 plan nothing
+# (and neither does rule 12). Control: the same verdict by a trusted author.
+# trust_records <adapter pr json>: every record for an in-review task with that PR.
+trust_records() {
+  jq -c -L "$lib" -L "$fx" --argjson pr "$1" 'include "expand"; include "reconcile";
+    {nodes: [{id: "gc77-forge", status: "in-review"}], prs: []} | full_input | .prs = [$pr]
+    | reconcile_plan | .records | map("\(.from)->\(.to): \(.reason)")' <<<null
+}
+r10='["in-review->changes-requested: PR #5 has a request-changes verdict at its head aaaaaaa"]'
+r11='["in-review->approved: PR #5 has an approve verdict at its head aaaaaaa"]'
+gh_v() { # <state> <association>
+  printf '[{"state":"%s","body":"v\\n\\nReviewed-Head: %s","author":{"login":"x"},"authorAssociation":"%s","submittedAt":"2026-01-01T00:00:00Z"}]' "$1" "$AH" "$2"
+}
+gt_v() { # <state> <login>
+  printf '[{"state":"%s","dismissed":false,"body":"v\\n\\nReviewed-Head: %s","user":{"login":"%s"},"submitted_at":"2026-01-01T00:00:00Z"}]' "$1" "$AH" "$2"
+}
+gl_v() { # <VERDICT> <username>
+  printf '[{"system":false,"body":"## Adversarial review — verdict: %s\\n\\nReviewed-Head: %s","author":{"username":"%s"},"created_at":"2026-01-01T00:00:00Z"}]' "$1" "$AH" "$2"
+}
+eq "GC81 github: an untrusted APPROVE at the head -> rule 11 plans nothing" '[]' "$(trust_records "$(gh_fpr "$(gh_v APPROVED NONE)")")"
+eq "GC81 github: an untrusted REQUEST_CHANGES at the head -> rule 10 plans nothing" '[]' "$(trust_records "$(gh_fpr "$(gh_v CHANGES_REQUESTED NONE)")")"
+eq "GC81 github control: a trusted APPROVE -> approved (rule 11)" "$r11" "$(trust_records "$(gh_fpr "$(gh_v APPROVED COLLABORATOR)")")"
+eq "GC81 github control: a trusted REQUEST_CHANGES -> changes-requested (rule 10)" "$r10" "$(trust_records "$(gh_fpr "$(gh_v CHANGES_REQUESTED COLLABORATOR)")")"
+eq "GC81 gitea: an untrusted APPROVE at the head -> rule 11 plans nothing" '[]' "$(trust_records "$(gt_fpr "$(gt_v APPROVED x)")")"
+eq "GC81 gitea: an untrusted REQUEST_CHANGES at the head -> rule 10 plans nothing" '[]' "$(trust_records "$(gt_fpr "$(gt_v REQUEST_CHANGES x)")")"
+eq "GC81 gitea control: a trusted APPROVE -> approved (rule 11)" "$r11" "$(trust_records "$(gt_fpr "$(gt_v APPROVED r)")")"
+eq "GC81 gitea control: a trusted REQUEST_CHANGES -> changes-requested (rule 10)" "$r10" "$(trust_records "$(gt_fpr "$(gt_v REQUEST_CHANGES r)")")"
+eq "GC81 gitlab: an untrusted APPROVE at the head -> rule 11 plans nothing" '[]' "$(trust_records "$(gl_fpr "$(gl_v APPROVE x)")")"
+eq "GC81 gitlab: an untrusted REQUEST_CHANGES at the head -> rule 10 plans nothing" '[]' "$(trust_records "$(gl_fpr "$(gl_v REQUEST_CHANGES x)")")"
+eq "GC81 gitlab control: a trusted APPROVE -> approved (rule 11)" "$r11" "$(trust_records "$(gl_fpr "$(gl_v APPROVE r)")")"
+eq "GC81 gitlab control: a trusted REQUEST_CHANGES -> changes-requested (rule 10)" "$r10" "$(trust_records "$(gl_fpr "$(gl_v REQUEST_CHANGES r)")")"
+# An approved task whose only approve at the head is untrusted is not approved
+# there: rule 9 sends it back to review.
+eq "GC81: an approved task whose approve at the head is untrusted -> in-review (rule 9)" \
+  "$stays" "$(adapter_reason "$(gh_fpr "$(gh_v APPROVED NONE)")")"
 run_sparse gc77 '.prs |= map(.reviewed_at_head = true | .approved_at_head = true | .verdict_at_head = "approve" | .approved_head_sha = .head_sha)'
 eq "GC77 control: every PR approved at its head -> no approved task moves (the in-review control is rule 11's)" \
   '["transition gc77-in-review in-review->approved"]' "$(moves)"

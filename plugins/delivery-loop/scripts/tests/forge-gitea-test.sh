@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for forge.sh + backends/forge-gitea.sh (docs/delivery_graph_spec.md §7,
-# §4.2–§4.3): golden cases GC28 (gitea), GC29, GC30, GC32, GC67 (gitea) and GC76, plus
+# §4.2–§4.3): golden cases GC28 (gitea), GC29, GC30, GC32, GC67 (gitea), GC76 and GC81
+# (gitea: verdicts count only from trusted authors), plus
 # FORGE_DRY_RUN request assertions (§7.2), origin derivation, and a smoke test of
 # every other §7.1 op.
 #
@@ -185,7 +186,7 @@ gt_at_head() { # <name> <reviews json> <comments json> <want "reviewed approved"
     'include "forge-gitea";
      {pr: {number: 1, html_url: "u", state: "open", merged: false, mergeable: true, body: "",
            head: {ref: "h", sha: $h}, base: {ref: "main"}, labels: [], user: {login: "a"}},
-      statuses: [], comments: $c, reviews: $r}
+      statuses: [], comments: $c, reviews: $r, trusted: ["r"]}
      | gt_pr("local") | "\(.reviewed_at_head) \(.approved_at_head)"' <<<null)
   rc=0; out="$got"; err=""; want="$4"
   expect "GC28: $1 -> reviewed/approved at head: $want" '[ "$got" = "$want" ]'
@@ -206,7 +207,7 @@ gt_head_verdict() { # <name> <reviews json> <comments json> <want "verdict appro
     'include "forge-gitea";
      {pr: {number: 1, html_url: "u", state: "open", merged: false, mergeable: true, body: "",
            head: {ref: "h", sha: $h}, base: {ref: "main"}, labels: [], user: {login: "a"}},
-      statuses: [], comments: $c, reviews: $r}
+      statuses: [], comments: $c, reviews: $r, trusted: ["r"]}
      | gt_pr("local") | "\(.verdict_at_head) \(.approved_at_head) \(.approved_head_sha)"' <<<null)
   rc=0; out="$got"; err=""; want="$4"
   expect "GC78: $1 -> verdict/approved at head, approved head: $want" '[ "$got" = "$want" ]'
@@ -532,7 +533,7 @@ expect "pr-find --head -> that open PR (found on page 2)" '[ "$rc" = 0 ] && jq_t
 expect "pr-find pages the open list with a stable sort=oldest" 'log_line "GET $R/pulls?state=open&sort=oldest&limit=2&page=2 token=$TOKEN"'
 run -- pr-reviews 101
 expect "pr-reviews -> [{author, verdict, body, at, commit}] across pages" \
-  '[ "$rc" = 0 ] && jq_true "map(.verdict) == [\"request-changes\", \"dismissed\", \"approve\"] and .[2].commit == \"$(sha 101)\" and (.[0] | keys) == [\"at\",\"author\",\"body\",\"commit\",\"verdict\"]"'
+  '[ "$rc" = 0 ] && jq_true "map(.verdict) == [\"request-changes\", \"dismissed\", \"approve\"] and .[2].commit == \"$(sha 101)\" and (.[0] | keys) == [\"at\",\"author\",\"body\",\"commit\",\"trusted\",\"verdict\"] and all(.[]; .trusted == true)"'
 run -- pr-comment 101 --body-file "$tmp/body.md"
 expect "pr-comment -> posted" '[ "$rc" = 0 ] && jq_true ".posted == true and (.url | test(\"issuecomment\"))"'
 touch "$tmp/state/fail-comment"
@@ -638,6 +639,104 @@ run GITEA_TOKEN= -- pr-view 101
 expect "FORGE=gitea without GITEA_TOKEN -> exit 1, no request" '[ "$rc" = 1 ] && [ ! -s "$tmp/state/log" ] && grep -qF GITEA_TOKEN <<<"$err"'
 run GRAPH_BACKEND=github -- pr-view 101
 expect "GRAPH_BACKEND=github with FORGE=gitea -> exit 1, no request" '[ "$rc" = 1 ] && [ ! -s "$tmp/state/log" ]'
+
+# --- GC81: a verdict counts only from a trusted author (§4.2) -----------------
+# gt_pr reads trust from `trusted`, the logins the adapter established (the
+# authenticated user, users with write access). Here r is trusted and x is not.
+gt_trust() { # <name> <reviews json> <comments json> <trusted json> <want "reviewed verdict approved approved-head">
+  got=$(jq -r -L "$here/../lib" -L "$here/../backends" --arg h "$H" --argjson r "$2" --argjson c "$3" --argjson t "$4" \
+    'include "forge-gitea";
+     {pr: {number: 1, html_url: "u", state: "open", merged: false, mergeable: true, body: "",
+           head: {ref: "h", sha: $h}, base: {ref: "main"}, labels: [], user: {login: "a"}},
+      statuses: [], comments: $c, reviews: $r} + (if $t == null then {} else {trusted: $t} end)
+     | gt_pr("local") | "\(.reviewed_at_head) \(.verdict_at_head) \(.approved_at_head) \(.approved_head_sha)"' <<<null)
+  rc=0; out="$got"; err=""; want="$5"
+  expect "GC81: $1 -> reviewed, verdict/approved at head, approved head: $want" '[ "$got" = "$want" ]'
+}
+byx() { jq -c 'map(.user.login = "x")' <<<"$1"; }
+TO=bbbbbbb000000000000000000000000000000000
+gt_trust "an untrusted APPROVED review at the head" "$(byx "$(gt_rvt APPROVED 15:00)")" '[]' '["r"]' "false null false null"
+gt_trust "an untrusted APPROVE-headed comment at the head" '[]' "$(byx "$(gt_cmt APPROVE 15:00)")" '["r"]' "false null false null"
+gt_trust "an untrusted REQUEST_CHANGES review at the head sets no verdict" "$(byx "$(gt_rvt REQUEST_CHANGES 15:00)")" '[]' '["r"]' "false null false null"
+gt_trust "an untrusted REQUEST_CHANGES-headed comment at the head sets no verdict" '[]' "$(byx "$(gt_cmt REQUEST_CHANGES 15:00)")" '["r"]' "false null false null"
+gt_trust "a trusted REQUEST_CHANGES review at the head" "$(gt_rvt REQUEST_CHANGES 15:00)" '[]' '["r"]' "true request-changes false null"
+gt_trust "a trusted APPROVE-headed comment at the head" '[]' "$(gt_cmt APPROVE 15:00)" '["r"]' "true approve true $H"
+gt_trust "a trusted approve, then an untrusted request-changes: the approve stands" \
+  "$(gt_rvt APPROVED 15:00)" "$(byx "$(gt_cmt REQUEST_CHANGES 16:00)")" '["r"]' "true approve true $H"
+gt_trust "a trusted request-changes, then an untrusted approve: the request-changes stands" \
+  "$(gt_rvt REQUEST_CHANGES 15:00)" "$(byx "$(gt_cmt APPROVE 16:00)")" '["r"]' "true request-changes false null"
+gt_trust "a trusted approve at an older head, an untrusted approve at the head: the approved head is the older one" \
+  "$(gt_rvt APPROVED 15:00 false "$TO")" "$(byx "$(gt_cmt APPROVE 16:00)")" '["r"]' "false null false $TO"
+gt_trust "nobody trusted (an empty list)" "$(gt_rvt APPROVED 15:00)" '[]' '[]' "false null false null"
+gt_trust "no trust information at all (fail closed)" "$(gt_rvt APPROVED 15:00)" '[]' null "false null false null"
+gt_trust "a review with no user (a deleted account) never matches the placeholder login" \
+  "$(jq -c '.[0].user = null' <<<"$(gt_rvt APPROVED 15:00)")" '[]' '["ghost", ""]' "false null false null"
+got=$(jq -c -L "$here/../lib" -L "$here/../backends" --argjson c "$(gt_both "$(byx "$(gt_cmt APPROVE 16:00)")" '[{"body":"thanks","user":{"login":"chatter"}},{"body":"seen\n\nReviewed-Head: abc","user":{"login":"plain"}},{"body":"## x verdict: APPROVE","user":null}]')" \
+  'include "forge-gitea"; [gt_trust_candidates($c), (gt_reviews($c; ["r"]) | map([.author, .verdict, .trusted]))]' <<<"$(gt_rvt REQUEST_CHANGES 15:00)")
+rc=0; out="$got"; err=""
+expect "GC81: review authors and authors of verdict or trailer comments are looked up; pr-reviews marks each entry" \
+  '[ "$got" = "[[\"plain\",\"r\",\"x\"],[[\"r\",\"request-changes\",true],[\"x\",\"approve\",false],[\"ghost\",\"approve\",false]]]" ]'
+
+# GC81 through the adapter (curl shim): PR 101 is approved at its head by
+# `reviewer` (write access in permissions.json); the authenticated user is
+# shim-user.
+heads() { jq -c '[.reviewed_at_head, .verdict_at_head, .approved_at_head, .approved_head_sha]' <<<"$out"; }
+PERM="GET $R/collaborators"
+reset
+run -- pr-view 101
+expect "GC81: an APPROVED review at the head by a user with write access counts" '[ "$rc" = 0 ] && [ "$(heads)" = "[true,\"approve\",true,\"$(sha 101)\"]" ]'
+expect "GC81: the reviewer's permission is read once; authors of plain comments are not looked up" \
+  '[ "$(log_count "$PERM/reviewer/permission ")" = 1 ] && [ "$(log_count "$PERM/")" = 1 ] && [ "$(log_count "GET $B/user ")" = 1 ]'
+for how in read none 404; do
+  reset
+  echo "$how" > "$tmp/state/perm-reviewer"
+  run -- pr-view 101
+  expect "GC81: the reviewer's permission reads '$how' -> untrusted: not reviewed, not approved at head" \
+    '[ "$rc" = 0 ] && [ -z "$err" ] && [ "$(heads)" = "[false,null,false,null]" ]'
+done
+for how in admin owner; do
+  reset
+  echo "$how" > "$tmp/state/perm-reviewer"
+  run -- pr-view 101
+  expect "GC81: the reviewer's permission reads '$how' -> trusted" '[ "$rc" = 0 ] && jq_true ".approved_at_head == true"'
+done
+reset
+echo 403 > "$tmp/state/perm-reviewer"
+run -- pr-view 101
+expect "GC81: permissions unreadable (403: the token is no repository admin) -> untrusted (fail closed), exit 0, one note on stderr" \
+  '[ "$rc" = 0 ] && [ "$(heads)" = "[false,null,false,null]" ] && [ "$(grep -c "not readable with this token" <<<"$err")" = 1 ]'
+run -- pr-reviews 101
+expect "GC81: pr-reviews still lists the reviews, marked trusted:false" \
+  '[ "$rc" = 0 ] && jq_true "map(.verdict) == [\"request-changes\", \"dismissed\", \"approve\"] and all(.[]; .trusted == false)"'
+for how in 500 transport; do
+  reset
+  echo "$how" > "$tmp/state/perm-reviewer"
+  run -- pr-view 101
+  expect "GC81: the permission lookup fails outright ($how) -> exit 1, no PR printed (never 'nobody is trusted')" \
+    '[ "$rc" = 1 ] && [ -z "$out" ] && grep -qF "reviewer" <<<"$err"'
+done
+reset
+echo 500 > "$tmp/state/viewer-login"
+run -- pr-view 101
+expect "GC81: GET /user fails -> exit 1, no PR printed" '[ "$rc" = 1 ] && [ -z "$out" ] && grep -qF "GET /user" <<<"$err"'
+# The authenticated user's own comment-form verdict counts with no lookup; the
+# same comment is untrusted once another account is the authenticated one.
+printf 'One blocker.\n' > "$tmp/t-rc.md"
+reset
+touch "$tmp/state/reject-self-review"
+run -- pr-review 104 request-changes --sha "$(sha 104)" --body-file "$tmp/t-rc.md"
+expect "GC81: (setup) the verdict fell back to a comment" '[ "$rc" = 0 ] && jq_true ".form == \"comment\""'
+run -- pr-view 104
+expect "GC81: the authenticated user's REQUEST_CHANGES comment at the head -> verdict_at_head request-changes, no permission lookup" \
+  '[ "$rc" = 0 ] && [ "$(heads)" = "[true,\"request-changes\",false,null]" ] && [ "$(log_count "$PERM/shim-user/")" = 0 ]'
+echo someone-else > "$tmp/state/viewer-login"
+run -- pr-view 104
+expect "GC81: the same comment by a user without write access (another account is authenticated) -> no verdict at head" \
+  '[ "$rc" = 0 ] && [ "$(heads)" = "[false,null,false,null]" ] && [ "$(log_count "$PERM/shim-user/permission ")" = 1 ]'
+reset
+run -- pr-list
+expect "GC81: pr-list looks each author up once for the whole list" \
+  '[ "$rc" = 0 ] && [ "$(log_count "$PERM/reviewer/permission ")" = 1 ] && [ "$(log_count "GET $B/user ")" = 1 ]'
 
 if [ "$fails" -ne 0 ]; then
   echo "forge-gitea tests FAILED" >&2
