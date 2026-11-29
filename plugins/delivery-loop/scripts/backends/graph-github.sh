@@ -103,6 +103,10 @@
 #                                 flag (rule 12): the `needs-human` label,
 #                                 then the reason as a comment
 #                                 (`REVIEW-NEEDS-HUMAN: …`); the status is kept.
+#                                 Exit 6 = the label landed and the comment
+#                                 failed (the node is flagged; graph.sh still
+#                                 notifies); a failed label edit is exit 1,
+#                                 nothing written.
 #
 # It stores; it does not decide (§3 rule 1): normalization lives in
 # backends/graph-github.jq, and graph.sh validates the output (validate_node) and
@@ -113,7 +117,8 @@
 # Exit codes: 0 ok · 1 failed (claim: lost or not claimable) · 2 usage · 3 the
 # list (or an events thread) reached LIST_LIMIT (never a silent truncation,
 # GC10) · 4 reconcile: stale record (the issue changed since the plan; nothing
-# written).
+# written) · 6 reconcile, flag record: the node was flagged `needs-human` but
+# its comment failed (partly applied; never returned when nothing was written).
 #
 # Notes (§6.2):
 #   - one `gh issue list --state all` with an explicit `--limit $LIST_LIMIT`;
@@ -144,9 +149,11 @@
 #     first, as tick-merge.sh and promote.sh escalate. A label edit that fails
 #     posts nothing, so retrying it never piles up comments. A label whose
 #     comment then fails leaves the node flagged with no reason on it, and the
-#     flag stops a later pass from flagging it again: the backend exits 1 and
-#     prints the reason for a human to post. The tick still lists that PR as
-#     having only a comment verdict at its head.
+#     flag stops a later pass from flagging it again: the backend exits 6 and
+#     prints the reason for a human to post. Exit 6 tells graph.sh the node is
+#     flagged (a failed label edit is exit 1, nothing written), so
+#     `reconcile --fix` still runs NOTIFY_ESCALATE_CMD for it, once, and exits
+#     non-zero. The tick lists the node as `<id> needs-human`.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -724,8 +731,11 @@ op_reconcile() {
       label_args '{"needs_human": true}'
       edit "$n" "$tmp/label.args"
       printf '%s' "$reason" > "$tmp/comment.md"
-      gh issue comment "$n" --body-file "$tmp/comment.md" > /dev/null \
-        || die "#$n was flagged needs-human but its comment failed: post '$reason' by hand (no later pass will)" ;;
+      # Exit 6, not 1: the flag landed, so graph.sh must still escalate.
+      gh issue comment "$n" --body-file "$tmp/comment.md" > /dev/null || {
+        echo "graph-github: #$n was flagged needs-human but its comment failed: post '$reason' by hand (no later pass will)" >&2
+        exit 6
+      } ;;
     reclaim)
       jq -c --arg to "$to" '{claim_agent: false, status: $to}' <<<'{}' > "$tmp/lp.json"
       label_args "$(cat "$tmp/lp.json")"

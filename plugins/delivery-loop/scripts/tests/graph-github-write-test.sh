@@ -810,8 +810,8 @@ eq "flag crash window: the label edit fails -> exit 1, the node is not flagged a
 load "$tmp/gc42.json" "$tmp/gc42-prs.json"
 : > "$st/fail-issue-comment"
 run -- "$backend" reconcile "$flag_rec"
-eq "flag crash window: the label lands, its comment fails -> exit 1, the node is flagged" \
-  '1|["needs-human","size:S","status:blocked","task"]|[]' "$rc|$(labels 21)|$(bodies 21)"
+eq "flag crash window: the label lands, its comment fails -> exit 6 (flagged, comment failed), the node is flagged" \
+  '6|["needs-human","size:S","status:blocked","task"]|[]' "$rc|$(labels 21)|$(bodies 21)"
 expect "… and the operator is told what to post" 'grep -q "post .REVIEW-NEEDS-HUMAN: why. by hand" <<<"$err"'
 load "$tmp/gc42.json" "$tmp/gc42-prs.json"
 run -- "$backend" reconcile "$flag_rec"
@@ -844,5 +844,25 @@ g NOTIFY_ESCALATE_CMD="$tmp/notify.sh" -- reconcile --fix
 eq "… and once the label edit works: flagged, one comment, one notify" \
   '0|["needs-human","size:S","status:in-review","task"]|1|["39"] ' \
   "$rc|$(labels 39)|$(bodies 39 | jq length)|$(notified)"
+
+# Through graph.sh: the label lands and its comment fails. The node is flagged
+# for good (no later pass plans it), so this pass is the only chance to
+# escalate: it notifies once and still exits non-zero.
+load "$tmp/flag-board.json" "$tmp/flag-prs.json"
+rm -f "$tmp/notified"
+: > "$st/fail-issue-comment"
+g NOTIFY_ESCALATE_CMD="$tmp/notify.sh" -- reconcile --fix
+eq "reconcile --fix, the comment failing after the label: exit 1, no fix line, flagged, no comment, one notify" \
+  '1||["needs-human","size:S","status:in-review","task"]|[]|["39"] ' \
+  "$rc|$out|$(labels 39)|$(bodies 39)|$(notified)"
+expect "… the operator is told the record was partly applied and what to post by hand" \
+  'grep -q "^warn: partly applied flag 39 in-review -> in-review: REVIEW-NEEDS-HUMAN: " <<<"$err" && grep -q "post .REVIEW-NEEDS-HUMAN: .* by hand" <<<"$err"'
+expect "… and is not told that a re-run settles that record" \
+  'grep -qF "stopped applying after a flag whose comment failed; post its reason on the node by hand" <<<"$err" && ! grep -qF "after a failed record" <<<"$err"'
+rm -f "$st/fail-issue-comment"
+: > "$st/log"
+g NOTIFY_ESCALATE_CMD="$tmp/notify.sh" -- reconcile --fix
+eq "… and the following pass (comments working again) neither notifies nor comments" \
+  '0||[]|0|["39"] ' "$rc|$out|$(bodies 39)|$(log_count "gh issue comment")|$(notified)"
 
 if [ "$fails" = 0 ]; then echo "graph-github-write-test: all passed"; else exit 1; fi
