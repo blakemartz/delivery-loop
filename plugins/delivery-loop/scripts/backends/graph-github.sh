@@ -100,9 +100,9 @@
 #                                 status:ready, claim:agent off) in one edit,
 #                                 then the RECLAIMED comment (the reason,
 #                                 verbatim). ping: the STALE-CLAIM-PING comment.
-#                                 flag (rule 12): the reason as a comment
-#                                 (`REVIEW-NEEDS-HUMAN: …`), then the
-#                                 `needs-human` label; the status is kept.
+#                                 flag (rule 12): the `needs-human` label,
+#                                 then the reason as a comment
+#                                 (`REVIEW-NEEDS-HUMAN: …`); the status is kept.
 #
 # It stores; it does not decide (§3 rule 1): normalization lives in
 # backends/graph-github.jq, and graph.sh validates the output (validate_node) and
@@ -140,10 +140,13 @@
 #     with no marker; if a human then reopens it, the next reconcile closes it
 #     once more (and posts the marker). The opposite order would leave a marker
 #     on an open issue, which would block rule 3 for that PR forever.
-#   - crash window (flag): the comment and the label are two calls, comment
-#     first. A comment whose label was never set leaves the node unflagged, so
-#     the next reconcile flags it (and comments once more). The opposite order
-#     would leave a flagged node that never says why.
+#   - crash window (flag): the label and the comment are two calls, label
+#     first, as tick-merge.sh and promote.sh escalate. A label edit that fails
+#     posts nothing, so retrying it never piles up comments. A label whose
+#     comment then fails leaves the node flagged with no reason on it, and the
+#     flag stops a later pass from flagging it again: the backend exits 1 and
+#     prints the reason for a human to post. The tick still lists that PR as
+#     having only a comment verdict at its head.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -717,10 +720,12 @@ op_reconcile() {
     ping)
       comment_file "$n" "$reason" ;;
     flag)
-      # Comment first: a flag that never says why is worse than a repeated note.
-      comment_file "$n" "$reason"
+      # Label first: a failing label edit must not add a comment per pass.
       label_args '{"needs_human": true}'
-      edit "$n" "$tmp/label.args" ;;
+      edit "$n" "$tmp/label.args"
+      printf '%s' "$reason" > "$tmp/comment.md"
+      gh issue comment "$n" --body-file "$tmp/comment.md" > /dev/null \
+        || die "#$n was flagged needs-human but its comment failed: post '$reason' by hand (no later pass will)" ;;
     reclaim)
       jq -c --arg to "$to" '{claim_agent: false, status: $to}' <<<'{}' > "$tmp/lp.json"
       label_args "$(cat "$tmp/lp.json")"

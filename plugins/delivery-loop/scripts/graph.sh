@@ -77,7 +77,12 @@
 #                               a flag (rule 12, a comment verdict at an
 #                               in-review task's PR head) sets needs_human and
 #                               puts its reason, `REVIEW-NEEDS-HUMAN: …`, on
-#                               the node as a comment.
+#                               the node as a comment. It is an escalation:
+#                               after each applied flag record
+#                               NOTIFY_ESCALATE_CMD, when set, runs once (its
+#                               output goes to stderr; a failing command is
+#                               reported there and changes nothing else).
+#                               Without --fix it never runs.
 #                               Records cascade (x -> done, so its dependent ->
 #                               ready), so applying stops at the first record
 #                               not applied: the rest of the plan rests on it.
@@ -376,7 +381,14 @@ case "$op" in
       rc=0
       bash "$backend" reconcile "$rec" < /dev/null 2> "$tmp/apply.err" || rc=$?
       case "$rc" in
-        0) echo "fix: $line" ;;
+        0) echo "fix: $line"
+           # A flag hands the node to a human: tell the operator, once per
+           # flagged node (the flag is the guard, so no later pass plans it).
+           # stdin is the records file here, so the command must not read it.
+           if [ "$(jq -r .op <<<"$rec")" = flag ] && [ -n "${NOTIFY_ESCALATE_CMD:-}" ]; then
+             ( eval "$NOTIFY_ESCALATE_CMD" ) < /dev/null >&2 \
+               || echo "graph.sh: reconcile: NOTIFY_ESCALATE_CMD failed" >&2
+           fi ;;
         4) echo "warn: not applied $line: $(cat "$tmp/apply.err")" >&2; status=4 ;;
         75) echo "warn: not applied $line: $(cat "$tmp/apply.err")" >&2; status=75 ;;
         *) cat "$tmp/apply.err" >&2

@@ -209,7 +209,8 @@ def _rule7:
     | ._epics_done = ((.records | length) == $before))
   | del(._epics_done);
 
-def _rules12:
+# _rules_1_and_2 — rules 1 and 2 (blocked <-> ready on the deps), one batch.
+def _rules_1_and_2:
   _offer_all(
     .idx as $idx
     | _subjects
@@ -335,7 +336,7 @@ def reconcile_plan:
   | {order: ($nodes | map(.id)), idx: ($nodes | index_by_id),
      touched: {}, records: [], warnings: []}
   | _rule3($prs) | _rule7 | _rule4($open) | _rule10($open) | _rule11($open) | _rule9($open)
-  | _rule12($open) | _rules12 | _rule5($open; $now)
+  | _rule12($open) | _rules_1_and_2 | _rule5($open; $now)
   | _rule6($now) | _rule8
   | {records, warnings};
 
