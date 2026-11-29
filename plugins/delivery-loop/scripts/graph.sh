@@ -77,7 +77,18 @@
 #                               a flag (rule 12, a comment verdict at an
 #                               in-review task's PR head) sets needs_human and
 #                               puts its reason, `REVIEW-NEEDS-HUMAN: …`, on
-#                               the node as a comment.
+#                               the node as a comment. It is an escalation:
+#                               after each flag record that set needs_human,
+#                               NOTIFY_ESCALATE_CMD, when set, runs once (its
+#                               output goes to stderr; a failing command is
+#                               reported there and changes nothing else).
+#                               That includes a flag that landed without its
+#                               comment (backend exit 6, github only): the
+#                               node is flagged for good, so the command runs,
+#                               the record is a `warn: partly applied` line
+#                               naming the reason to post by hand, and the
+#                               pass stops there and exits 1.
+#                               Without --fix it never runs.
 #                               Records cascade (x -> done, so its dependent ->
 #                               ready), so applying stops at the first record
 #                               not applied: the rest of the plan rests on it.
@@ -86,7 +97,8 @@
 #                               4) exits 4, "board changed; re-run reconcile";
 #                               a backend that could not take its lock in
 #                               time (exit 75) exits 75, "busy; retry"; any
-#                               other backend failure exits 1. The next pass
+#                               other backend failure (a flag's exit 6
+#                               included) exits 1. The next pass
 #                               re-plans from fresh state. Wrappers treat 4
 #                               and 75 as retryable.
 #   migrate [--apply]           github only (§6.2, GC48): for every open task,
@@ -366,7 +378,7 @@ case "$op" in
     # because x is done), while the backend's compare-and-set checks only the
     # record's own node. Once one record is not applied the rest of the plan is
     # untrusted: stop, list what was not applied, and let the next pass re-plan.
-    status=0
+    status=0; unposted=0
     while IFS= read -r rec; do
       line=$(jq -r '"\(.op) \(.id) \(.from) -> \(.to): \(.reason)"' <<<"$rec")
       if [ "$status" -ne 0 ]; then
@@ -375,18 +387,38 @@ case "$op" in
       fi
       rc=0
       bash "$backend" reconcile "$rec" < /dev/null 2> "$tmp/apply.err" || rc=$?
+      # A backend's exit 6 means "flagged, comment failed" only for a flag.
+      case "$line" in "flag "*) ;; *) [ "$rc" -ne 6 ] || rc=1 ;; esac
       case "$rc" in
         0) echo "fix: $line" ;;
+        6) cat "$tmp/apply.err" >&2
+           echo "warn: partly applied $line: the node is flagged, its comment was not posted" >&2
+           status=1; unposted=1 ;;
         4) echo "warn: not applied $line: $(cat "$tmp/apply.err")" >&2; status=4 ;;
         75) echo "warn: not applied $line: $(cat "$tmp/apply.err")" >&2; status=75 ;;
         *) cat "$tmp/apply.err" >&2
            echo "graph.sh: reconcile: failed to apply $line (exit $rc)" >&2; status=1 ;;
       esac
+      # A flag that landed hands the node to a human, with or without its
+      # comment: tell the operator, once per flagged node (the flag is the
+      # guard, so no later pass plans it; this is the only chance). stdin is
+      # the records file here, so the command must not read it.
+      case "$rc:$line" in
+        0:"flag "*|6:"flag "*)
+          if [ -n "${NOTIFY_ESCALATE_CMD:-}" ]; then
+            ( eval "$NOTIFY_ESCALATE_CMD" ) < /dev/null >&2 \
+              || echo "graph.sh: reconcile: NOTIFY_ESCALATE_CMD failed" >&2
+          fi ;;
+      esac
     done < "$tmp/records.jsonl"
     case "$status" in
       4) echo "graph.sh: reconcile: board changed since the plan; stopped applying, re-run reconcile" >&2 ;;
       75) echo "graph.sh: reconcile: the backend is busy (lock not acquired); stopped applying, retry" >&2 ;;
-      1) echo "graph.sh: reconcile: stopped applying after a failed record; fix it, then re-run reconcile" >&2 ;;
+      1) if [ "$unposted" -eq 1 ]; then
+           echo "graph.sh: reconcile: stopped applying after a flag whose comment failed; post its reason on the node by hand (no later pass will), then re-run reconcile for the rest of the plan" >&2
+         else
+           echo "graph.sh: reconcile: stopped applying after a failed record; fix it, then re-run reconcile" >&2
+         fi ;;
     esac
     exit "$status" ;;
 esac

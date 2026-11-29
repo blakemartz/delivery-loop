@@ -6,7 +6,8 @@
 # reaper), GC42 (the issue is closed), GC61 (task-queue.sh byte-identical to
 # v0.1.4), GC68 (external nodes), GC71 (task+epic is a task), GC75 (a keyword
 # close survives a reopen), GC77, GC78, GC79 and GC80 (rules 9, 10, 11 and 12
-# applied by `reconcile --fix`, on github and on local, and the plan that follows); plus the H0 bootstrap (close-on-merge into a
+# applied by `reconcile --fix`, on github and on local, the plan that follows,
+# and NOTIFY_ESCALATE_CMD once per node rule 12 flags); plus the H0 bootstrap (close-on-merge into a
 # non-default BASE_BRANCH, once per (issue, PR)), the reconcile compare-and-set
 # on updatedAt, exit 4/75 handling, and comments past gh's 100-per-issue cap.
 #
@@ -53,7 +54,7 @@ run() {
   (cd "$tmp" && env -u GH_TOKEN -u GITHUB_TOKEN -u GH_REPO -u GH_HOST \
      -u GRAPH_BACKEND -u FORGE -u FORGE_URL -u FORGE_REPO -u LIST_LIMIT -u BASE_BRANCH \
      -u GITLAB_TOKEN -u GITEA_TOKEN -u STATE_DIR -u LOCK_WAIT_SECONDS -u SHIM_GH_VERSION \
-     -u CLAIM_GRACE_SECONDS \
+     -u CLAIM_GRACE_SECONDS -u NOTIFY_ESCALATE_CMD \
      PATH="$tmp/bin:$PATH" SHIM_STATE="$st" $envs \
      bash "$@" >"$tmp/out" 2>"$tmp/err") && rc=0 || rc=$?
   out=$(cat "$tmp/out"); err=$(cat "$tmp/err")
@@ -239,11 +240,30 @@ gc78_stuck() { jq -c '[.waiting[] | select(test("^PR #13[07] "))]' <<<"$out"; }
 # comment heads (#36, #39).
 gc80_waits() { jq -c '[.waiting[] | select(test("^PR #13[69] |^3[69] needs-human$"))] | sort' <<<"$out"; }
 gc80_waiting='["39 needs-human","PR #136 (36) has only a comment verdict at its head 1360000: awaiting a human (reconcile flags it needs-human)"]'
+# notify.sh stands in for NOTIFY_ESCALATE_CMD. Each run appends one line to
+# $tmp/notified: the ids that are needs_human at that moment, read through
+# graph.sh on the backend under test (so a run before the flag landed would
+# miss the node). It prints to stdout, and fails while $tmp/notify-fail exists.
+{
+  echo '#!/usr/bin/env bash'
+  echo "bash \"$graph\" list > \"$tmp/notify-list.json\" || exit 1"
+  echo "jq -c '[.[] | select(.needs_human) | .id] | sort' \"$tmp/notify-list.json\" >> \"$tmp/notified\""
+  echo 'echo "notify.sh: escalated"'
+  echo "[ ! -f \"$tmp/notify-fail\" ]"
+} > "$tmp/notify.sh"
+chmod +x "$tmp/notify.sh"
+notified() { if [ -f "$tmp/notified" ]; then tr '\n' ' ' < "$tmp/notified"; fi; }
 load "$tmp/gc77.json" "$tmp/gc77-prs.json"
 run -- "$scripts/tick-plan.sh" --parallel 9 --auto-merge
 eq "GC78 github: before reconcile, approve-then-request-changes at one head is not proposed for merge" \
   '["merge 132","merge 135"]' "$(plan_acts)"
-g -- reconcile --fix
+g NOTIFY_ESCALATE_CMD="$tmp/notify.sh" -- reconcile
+eq "GC80 github: without --fix the flag record is only printed, and NOTIFY_ESCALATE_CMD is not run" \
+  '0|["39"]|' "$rc|$(jq -sc '[.[] | select(.op == "flag") | .id]' <<<"$out")|$(notified)"
+g NOTIFY_ESCALATE_CMD="$tmp/notify.sh" -- reconcile --fix
+eq "GC80 github: NOTIFY_ESCALATE_CMD ran once, for the one flagged node, after its flag was applied" '["39"] ' "$(notified)"
+expect "GC80 github: the notify command's output goes to stderr, not among the fix lines" \
+  'grep -q "^notify.sh: escalated$" <<<"$err" && ! grep -q "notify.sh" <<<"$out"'
 # Record order follows each backend's list order, so the lines are compared sorted.
 eq "GC77-GC80 github: reconcile --fix applies rules 9 to 12 and prints each record (exit 0)" "0|$gc77_fix" "$rc|$(sort <<<"$out")"
 eq "GC77 github: the head-moved task is relabelled in-review" '["size:S","status:in-review","task"]' "$(labels 30)"
@@ -273,13 +293,19 @@ eq "GC78 GC79 GC80 github: the following plan emits patch for each request-chang
   "$gc78_plan" "$(plan_acts)"
 eq "GC78 github: neither the moved head nor the dismissed head is left waiting" '[]' "$(gc78_stuck)"
 eq "GC80 github: both comment heads wait on a human, the flagged one as needs-human" "$gc80_waiting" "$(gc80_waits)"
-g -- reconcile --fix
+touch "$tmp/notify-fail"
+g NOTIFY_ESCALATE_CMD="$tmp/notify.sh" -- reconcile --fix
+rm -f "$tmp/notify-fail"
 eq "GC80 github: the second pass flags the comment head rule 9 sent back, and plans nothing for the node flagged before" \
   "0|$gc80_fix" "$rc|$out"
+eq "GC80 github: the second pass notified once more, for the newly flagged node only" '["39"] ["36","39"] ' "$(notified)"
+expect "GC80 github: a failing NOTIFY_ESCALATE_CMD is reported on stderr and does not fail the reconcile" \
+  '[ "$rc" = 0 ] && grep -qF "graph.sh: reconcile: NOTIFY_ESCALATE_CMD failed" <<<"$err"'
 run -- "$scripts/tick-plan.sh" --parallel 9 --auto-merge
 eq "GC80 github: no plan reviews a comment head" '[]' "$(jq -c '[.actions[] | select(.pr == 136 or .pr == 139)]' <<<"$out")"
-g -- reconcile --fix
+g NOTIFY_ESCALATE_CMD="$tmp/notify.sh" -- reconcile --fix
 eq "GC77-GC80 github: the next pass has nothing to do" "0|" "$rc|$out"
+eq "GC80 github: a pass that flags nothing does not notify" '["39"] ["36","39"] ' "$(notified)"
 eq "GC80 github: each comment head was flagged once (one comment each)" "1|1" \
   "$(bodies 36 | jq length)|$(bodies 39 | jq length)"
 # The same board on the local backend (the forge is still the gh shim).
@@ -289,8 +315,13 @@ for id in 30 31 32 33 34 35 36 37 38 39; do
   case "$id" in 33|38|39) status=in-review ;; esac
   g GRAPH_BACKEND=local STATE_DIR="$sd77" -- create "{\"id\":\"$id\",\"kind\":\"task\",\"title\":\"task $id\",\"size\":\"S\",\"status\":\"$status\"}"
 done
-g GRAPH_BACKEND=local STATE_DIR="$sd77" -- reconcile --fix
+rm -f "$tmp/notified"
+g GRAPH_BACKEND=local STATE_DIR="$sd77" NOTIFY_ESCALATE_CMD="$tmp/notify.sh" -- reconcile
+eq "GC80 local: without --fix the flag record is only printed, and NOTIFY_ESCALATE_CMD is not run" \
+  '0|["39"]|' "$rc|$(jq -sc '[.[] | select(.op == "flag") | .id]' <<<"$out")|$(notified)"
+g GRAPH_BACKEND=local STATE_DIR="$sd77" NOTIFY_ESCALATE_CMD="$tmp/notify.sh" -- reconcile --fix
 eq "GC77-GC80 local: reconcile --fix applies rules 9 to 12 and prints each record (exit 0)" "0|$gc77_fix" "$rc|$(sort <<<"$out")"
+eq "GC80 local: NOTIFY_ESCALATE_CMD ran once, for the one flagged node, after its flag was applied" '["39"] ' "$(notified)"
 g GRAPH_BACKEND=local STATE_DIR="$sd77" -- list
 eq "GC77-GC80 local: the nodes end at the same statuses" "$gc77_end" \
   "$(jq -c 'sort_by(.id) | map(.status)' <<<"$out")"
@@ -307,13 +338,19 @@ eq "GC78 GC79 GC80 local: the following plan emits patch for each request-change
   "$gc78_plan" "$(plan_acts)"
 eq "GC78 local: neither the moved head nor the dismissed head is left waiting" '[]' "$(gc78_stuck)"
 eq "GC80 local: both comment heads wait on a human, the flagged one as needs-human" "$gc80_waiting" "$(gc80_waits)"
-g GRAPH_BACKEND=local STATE_DIR="$sd77" -- reconcile --fix
+touch "$tmp/notify-fail"
+g GRAPH_BACKEND=local STATE_DIR="$sd77" NOTIFY_ESCALATE_CMD="$tmp/notify.sh" -- reconcile --fix
+rm -f "$tmp/notify-fail"
 eq "GC80 local: the second pass flags the comment head rule 9 sent back, and plans nothing for the node flagged before" \
   "0|$gc80_fix" "$rc|$out"
+eq "GC80 local: the second pass notified once more, for the newly flagged node only" '["39"] ["36","39"] ' "$(notified)"
+expect "GC80 local: a failing NOTIFY_ESCALATE_CMD is reported on stderr and does not fail the reconcile" \
+  '[ "$rc" = 0 ] && grep -qF "graph.sh: reconcile: NOTIFY_ESCALATE_CMD failed" <<<"$err"'
 run GRAPH_BACKEND=local STATE_DIR="$sd77" -- "$scripts/tick-plan.sh" --parallel 9 --auto-merge
 eq "GC80 local: no plan reviews a comment head" '[]' "$(jq -c '[.actions[] | select(.pr == 136 or .pr == 139)]' <<<"$out")"
-g GRAPH_BACKEND=local STATE_DIR="$sd77" -- reconcile --fix
+g GRAPH_BACKEND=local STATE_DIR="$sd77" NOTIFY_ESCALATE_CMD="$tmp/notify.sh" -- reconcile --fix
 eq "GC77-GC80 local: the next pass has nothing to do" "0|" "$rc|$out"
+eq "GC80 local: a pass that flags nothing does not notify" '["39"] ["36","39"] ' "$(notified)"
 eq "GC80 local: each comment head was flagged once (one comment each)" "1|1" \
   "$(local_notes 36 | jq length)|$(local_notes 39 | jq length)"
 
@@ -760,24 +797,72 @@ expect "crash window: the close lands, its marker fails: exit 1, the operator is
 expect "… and the apply loop stops there" '! log_has "issue edit 21"'
 run -- "$backend" reconcile '{"op":"bogus","id":"21","from":"a","to":"b","reason":"r","updated_at":"t"}'
 expect "an unknown op is refused (exit 1)" '[ "$rc" = 1 ]'
-# A flag record (rule 12): the reason as a comment, then the needs-human label.
+# A flag record (rule 12): the needs-human label, then the reason as a comment.
 flag_rec=$(jq -c '.op = "flag" | .to = "blocked" | .reason = "REVIEW-NEEDS-HUMAN: why"' <<<"$rec")
 load "$tmp/gc42.json" "$tmp/gc42-prs.json"
 run -- "$backend" reconcile "$(jq -c '.to = "ready"' <<<"$flag_rec")"
 expect "a flag record that moves the status is refused (exit 1), nothing written" \
   '[ "$rc" = 1 ] && ! log_has "issue edit" && ! log_has "issue comment"'
+: > "$st/fail-issue-edit"
+run -- "$backend" reconcile "$flag_rec"
+eq "flag crash window: the label edit fails -> exit 1, the node is not flagged and no comment is posted" \
+  '1|["size:S","status:blocked","task"]|[]|0' "$rc|$(labels 21)|$(bodies 21)|$(log_count "gh issue comment")"
+load "$tmp/gc42.json" "$tmp/gc42-prs.json"
 : > "$st/fail-issue-comment"
 run -- "$backend" reconcile "$flag_rec"
-eq "flag crash window: the comment fails -> exit 1 and the node is not flagged (the next pass flags it)" \
-  '1|["size:S","status:blocked","task"]' "$rc|$(labels 21)"
+eq "flag crash window: the label lands, its comment fails -> exit 6 (flagged, comment failed), the node is flagged" \
+  '6|["needs-human","size:S","status:blocked","task"]|[]' "$rc|$(labels 21)|$(bodies 21)"
+expect "… and the operator is told what to post" 'grep -q "post .REVIEW-NEEDS-HUMAN: why. by hand" <<<"$err"'
 load "$tmp/gc42.json" "$tmp/gc42-prs.json"
 run -- "$backend" reconcile "$flag_rec"
 eq "a flag record: needs-human set, the status kept, the reason posted (exit 0)" \
   '0|["needs-human","size:S","status:blocked","task"]|"REVIEW-NEEDS-HUMAN: why"' \
   "$rc|$(labels 21)|$(issue 21 '.comments[-1].body')"
+expect "a flag record: the label edit precedes the comment" \
+  '[ "$(grep -n "gh issue edit 21 " "$st/log" | cut -d: -f1)" -lt "$(grep -n "gh issue comment 21 " "$st/log" | cut -d: -f1)" ]'
 g -- show 21
 run -- "$backend" reconcile "$(jq -c --arg at "$(jq -r .updated_at <<<"$out")" '.updated_at = $at' <<<"$flag_rec")"
 eq "a flag record for a node already needs-human: exit 4, no second comment" \
   "4|1" "$rc|$(issue 21 '[.comments[] | select(.body | startswith("REVIEW-NEEDS-HUMAN"))] | length')"
+
+# Through graph.sh: a label edit that keeps failing adds no comment per
+# reconcile pass and escalates nothing; once it works, the node is flagged,
+# commented and notified once.
+board '[ i(39; "in review, a comment verdict at head"; ["task","status:in-review","size:S"]; "x") ]' "$tmp/flag-board.json"
+jq -c 'map(select(.number == 139))' "$tmp/gc77-prs.json" > "$tmp/flag-prs.json"
+load "$tmp/flag-board.json" "$tmp/flag-prs.json"
+rm -f "$tmp/notified"
+: > "$st/fail-issue-edit"
+g NOTIFY_ESCALATE_CMD="$tmp/notify.sh" -- reconcile --fix
+first="$rc"
+g NOTIFY_ESCALATE_CMD="$tmp/notify.sh" -- reconcile --fix
+eq "reconcile --fix, the label edit failing on two passes: exit 1 each, no comment posted, not flagged, no notify" \
+  '1|1|[]|["size:S","status:in-review","task"]|0|' \
+  "$first|$rc|$(bodies 39)|$(labels 39)|$(log_count "gh issue comment")|$(notified)"
+rm -f "$st/fail-issue-edit"
+g NOTIFY_ESCALATE_CMD="$tmp/notify.sh" -- reconcile --fix
+eq "… and once the label edit works: flagged, one comment, one notify" \
+  '0|["needs-human","size:S","status:in-review","task"]|1|["39"] ' \
+  "$rc|$(labels 39)|$(bodies 39 | jq length)|$(notified)"
+
+# Through graph.sh: the label lands and its comment fails. The node is flagged
+# for good (no later pass plans it), so this pass is the only chance to
+# escalate: it notifies once and still exits non-zero.
+load "$tmp/flag-board.json" "$tmp/flag-prs.json"
+rm -f "$tmp/notified"
+: > "$st/fail-issue-comment"
+g NOTIFY_ESCALATE_CMD="$tmp/notify.sh" -- reconcile --fix
+eq "reconcile --fix, the comment failing after the label: exit 1, no fix line, flagged, no comment, one notify" \
+  '1||["needs-human","size:S","status:in-review","task"]|[]|["39"] ' \
+  "$rc|$out|$(labels 39)|$(bodies 39)|$(notified)"
+expect "… the operator is told the record was partly applied and what to post by hand" \
+  'grep -q "^warn: partly applied flag 39 in-review -> in-review: REVIEW-NEEDS-HUMAN: " <<<"$err" && grep -q "post .REVIEW-NEEDS-HUMAN: .* by hand" <<<"$err"'
+expect "… and is not told that a re-run settles that record" \
+  'grep -qF "stopped applying after a flag whose comment failed; post its reason on the node by hand" <<<"$err" && ! grep -qF "after a failed record" <<<"$err"'
+rm -f "$st/fail-issue-comment"
+: > "$st/log"
+g NOTIFY_ESCALATE_CMD="$tmp/notify.sh" -- reconcile --fix
+eq "… and the following pass (comments working again) neither notifies nor comments" \
+  '0||[]|0|["39"] ' "$rc|$out|$(bodies 39)|$(log_count "gh issue comment")|$(notified)"
 
 if [ "$fails" = 0 ]; then echo "graph-github-write-test: all passed"; else exit 1; fi

@@ -193,7 +193,7 @@ One per-repo file is the entire seam between the generic engine and your project
 | `SPEC_SOURCES` | `docs/*_spec.md` | Files `decompose` reads to produce tasks. |
 | `STYLEGUIDES_DIR` | `styleguides/` | Where coding conventions live. |
 | `MODULES` | (empty) | Allowed `module:` labels — the concurrency unit (≤ 1 in-flight task per module). |
-| `NOTIFY_APPROVE_CMD` / `NOTIFY_ESCALATE_CMD` | (empty) | Optional hooks run on approval / escalation (e.g. a sound). |
+| `NOTIFY_APPROVE_CMD` / `NOTIFY_ESCALATE_CMD` | (empty) | Optional hooks run on approval / escalation (e.g. a sound). `NOTIFY_ESCALATE_CMD` also runs when `graph.sh reconcile --fix` flags a task `needs-human` (a PR head with only a comment verdict), once per flagged task. |
 | `GRAPH_BACKEND` | `github` | Where the task graph lives: `github` \| `local`. `github` requires `FORGE=github`. |
 | `STATE_DIR` | (empty → `<git-common-dir>/delivery`) | Local backend store, shared by every worktree of the clone. |
 | `LOCK_STALE_SECONDS` | `120` | Local backend: age after which a lock may be broken. |
