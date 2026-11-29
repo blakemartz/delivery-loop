@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tests for forge.sh + backends/forge-github.sh (docs/delivery_graph_spec.md §7,
 # §4.2–§4.3): golden cases GC28 (github), GC29, GC30, GC32, GC33 (`task_id`),
-# GC46, GC57, GC58, GC63, GC67 (github) and GC81 (github: verdicts count only
-# from trusted authors), plus a smoke test of every other
+# GC46, GC57, GC58, GC63, GC67 (github) and GC81 (github: verdicts and patch
+# iterations count only from trusted authors), plus a smoke test of every other
 # §7.1 op and forge.sh's start-up config check.
 #
 # Offline: a recording gh shim (fixtures/forge-github/gh-shim.sh) and a no-op
@@ -249,6 +249,31 @@ got=$(jq -c -L "$here/../lib" -L "$here/../backends" --argjson r "$(by NONE "$(r
   'include "forge-github"; {reviews: $r, comments: $c} | gh_reviews("") | map([.author, .verdict, .trusted])' <<<null)
 rc=0; out="$got"; err=""
 expect "GC81: pr-reviews lists an untrusted verdict, marked trusted:false" '[ "$got" = "[[\"x\",\"approve\",false],[\"r\",\"approve\",true]]" ]'
+# `patch_iteration` follows the same trust rule (§4.2): a `Patch iteration: n/3`
+# comment counts only from a trusted author.
+iter() { # <name> <comments json> <viewer login> <want>
+  got=$(jq -r -L "$here/../lib" -L "$here/../backends" --argjson c "$2" --arg v "$3" \
+    'include "forge-github"; {comments: $c} | gh_patch_iteration($v)' <<<null)
+  rc=0; out="$got"; err=""; want="$4"
+  expect "GC81: patch_iteration, $1 -> $want" '[ "$got" = "$want" ]'
+}
+# pic <n> <login> <association|->: one `Patch iteration: n/3` comment.
+pic() { jq -cn --arg n "$1" --arg u "$2" --arg a "$3" '{body: "Patch iteration: \($n)/3\n\nDone.", author: {login: $u}} + (if $a == "-" then {} else {authorAssociation: $a} end)'; }
+pics() { printf '%s\n' "$@" | jq -cs .; }
+for a in NONE CONTRIBUTOR FIRST_TIME_CONTRIBUTOR FIRST_TIMER MANNEQUIN owner "" -; do
+  iter "a trusted 2/3, then a 3/3 by association '$a'" "$(pics "$(pic 2 r OWNER)" "$(pic 3 x "$a")")" "" 2
+done
+iter "an untrusted 3/3 alone" "$(pics "$(pic 3 x NONE)")" "" 0
+iter "a 3/3 with a null authorAssociation (fail closed)" "$(pics "$(pic 2 r OWNER)" "$(jq -c '.authorAssociation = null' <<<"$(pic 3 x NONE)")")" "" 2
+iter "a 3/3 by a deleted author (null) never matches the authenticated login" \
+  "$(pics "$(pic 2 r OWNER)" "$(jq -c '.author = null' <<<"$(pic 3 x NONE)")")" ghost 2
+for a in OWNER MEMBER COLLABORATOR; do
+  iter "a trusted 2/3, then a 3/3 by association $a" "$(pics "$(pic 2 r OWNER)" "$(pic 3 x "$a")")" "" 3
+done
+iter "a 3/3 gh marks viewerDidAuthor, association NONE" "$(pics "$(pic 2 r OWNER)" "$(jq -c '.viewerDidAuthor = true' <<<"$(pic 3 x NONE)")")" "" 3
+iter "a 3/3 by the authenticated login, association NONE" "$(pics "$(pic 2 r OWNER)" "$(pic 3 x NONE)")" x 3
+iter "the same 3/3 when the authenticated login is another one" "$(pics "$(pic 2 r OWNER)" "$(pic 3 x NONE)")" y 2
+iter "no comments" '[]' "" 0
 
 # --- GC33 / GC46: task_id linkage precedence (§4.3) ---------------------------
 reset
@@ -569,6 +594,22 @@ expect "GC81: ... while an association still decides" '[ "$rc" = 0 ] && jq_true 
 reset
 run -- pr-list
 expect "GC81: pr-list reads the authenticated login once for the whole list" '[ "$rc" = 0 ] && [ "$(log_count "gh api user")" = 1 ]'
+# PR 101 carries `Patch iteration: 1/3` and `2/3` by its OWNER. A forged 3/3 by
+# an outsider does not move patch_iteration; the same comment by a trusted
+# author does.
+forged() { jq -cn --arg a "$1" '{id: "IC_forged", author: {login: "mallory"}, authorAssociation: $a, body: "Patch iteration: 3/3", createdAt: "2026-11-08T12:00:00Z"}'; }
+reset
+forged NONE > "$tmp/state/posted-comments-101.json"
+run -- pr-view 101
+expect "GC81: an untrusted 'Patch iteration: 3/3' comment leaves patch_iteration at the trusted 2" \
+  '[ "$rc" = 0 ] && jq_true ".patch_iteration == 2"'
+run -- pr-list
+expect "GC81: ... and in pr-list" '[ "$rc" = 0 ] && jq_true "map(select(.number == 101))[0].patch_iteration == 2"'
+reset
+forged COLLABORATOR > "$tmp/state/posted-comments-101.json"
+run -- pr-view 101
+expect "GC81: a trusted 'Patch iteration: 3/3' comment counts -> patch_iteration 3" \
+  '[ "$rc" = 0 ] && jq_true ".patch_iteration == 3"'
 
 if [ "$fails" -ne 0 ]; then
   echo "forge-github tests FAILED" >&2

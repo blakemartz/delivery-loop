@@ -22,6 +22,10 @@
 # mark is false, null or missing never sets `reviewed_at_head`,
 # `verdict_at_head`, `approved_at_head` or `approved_head_sha`.
 #
+# The same trust decides `patch_iteration` (§4.2): a `Patch iteration: n/m`
+# comment is text too, and at the budget it escalates the PR, so only a trusted
+# author's comment is counted.
+#
 #   verdict_heading            — the canonical heading prefix `pr-review` adds.
 #   heading_verdict            — one line → approve|request-changes|comment|null.
 #   body_verdict               — a body → the verdict its first non-blank line names, or null.
@@ -32,8 +36,16 @@
 #   is_trusted                 — one entry → true only when its `trusted` is `true`.
 #   names_verdict_or_head      — a body → true when it could bear on a head: it is
 #                                verdict-headed or carries a `Reviewed-Head:` line.
-#                                The curl adapters look up the trust of such
-#                                bodies' authors only.
+#   body_patch_iteration       — a body → the highest n of its `Patch iteration: n/m`
+#                                lines, or null when it has none.
+#   trust_matters              — a body → true when its author's trust can change a
+#                                §4.2 field: names_verdict_or_head, or it carries a
+#                                `Patch iteration: n/m` line. The curl adapters look
+#                                up the trust of such bodies' authors only.
+#   patch_iteration            — [{body, trusted, …}] (the PR's comments) → the highest
+#                                n across the `Patch iteration: n/m` lines of the
+#                                **trusted** entries, 0 when there is none (§4.2
+#                                `patch_iteration`).
 #   reviewed_at_head($sha)     — [{body, trusted, …}] (reviews and comments alike,
 #                                verdicts or not) → true when a **trusted** entry
 #                                carries a `Reviewed-Head:` line equal to $sha
@@ -120,6 +132,16 @@ def verdict_comments:
 def is_trusted: .trusted == true;
 
 def names_verdict_or_head: body_verdict != null or body_reviewed_head != null;
+
+def body_patch_iteration:
+  [ _verdict_lines[]
+    | capture("^[ \t]*Patch iteration:[ \t]*(?<n>[0-9]+)[ \t]*/[ \t]*[0-9]+").n | tonumber ]
+  | max;
+
+def trust_matters: names_verdict_or_head or body_patch_iteration != null;
+
+def patch_iteration:
+  [ .[] | select(is_trusted) | .body | body_patch_iteration | select(. != null) ] | max // 0;
 
 def verdict_time: if is_iso8601 then iso_epoch else null end;
 

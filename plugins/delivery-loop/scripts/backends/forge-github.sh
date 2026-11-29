@@ -39,7 +39,9 @@
 #     `commit` from its `Reviewed-Head:` trailer (backends/forge-verdict.jq).
 #   - trust (§4.2, GC81): a review or comment counts towards `reviewed_at_head`,
 #     `verdict_at_head`, `approved_at_head` and `approved_head_sha` only when
-#     its author is trusted, and `pr-reviews` marks every entry `trusted`. An
+#     its author is trusted, and `pr-reviews` marks every entry `trusted`.
+#     `patch_iteration` follows the same rule: a `Patch iteration: n/m` comment
+#     by an untrusted author is ignored. An
 #     author is trusted when gh reports its `authorAssociation` as OWNER,
 #     MEMBER or COLLABORATOR, or when it is the authenticated account
 #     (`viewerDidAuthor` on a comment; for a review, which carries no such

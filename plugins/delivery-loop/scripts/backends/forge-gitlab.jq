@@ -29,16 +29,19 @@
 #                          — [Note] → [{id, username}], unique: the authors whose
 #                            trust can matter (those of $approvals, and of the
 #                            non-system notes that are verdict-headed or carry a
-#                            `Reviewed-Head:` line). An author without a numeric
+#                            `Reviewed-Head:` or `Patch iteration: n/m` line:
+#                            forge-verdict.jq `trust_matters`). An author without a numeric
 #                            `id` and a non-empty `username` is left out, so it
 #                            is never looked up and stays untrusted.
 #   gl_comments($web_url)  — [Note] → [{author, body, at, url}], system notes dropped.
 #   gl_merged_since($t)    — keep MRs merged at or after ISO-8601 $t.
 #   gl_unified_diff        — [MR diff] (GET …/diffs) → a unified diff text.
 #
-# The §4.3 linkage precedence, `patch_iteration` and the
+# The §4.3 linkage precedence and the
 # ISO-8601 parser are forge-neutral rules: they are reused from forge-github.jq
 # (fed github-named fields) rather than restated, so the adapters cannot drift.
+# `patch_iteration` is forge-verdict.jq's rule over the non-system notes: only a
+# note whose author is in `trusted` is counted.
 # `reviewed_at_head`, `verdict_at_head`, `approved_at_head` and `approved_head_sha` are
 # forge-verdict.jq's rules over the MR's verdict notes (`gl_reviews`): an
 # approval itself has no body, so the APPROVE-headed note that `pr-review
@@ -154,7 +157,7 @@ def gl_reviews($approvals): gl_reviews($approvals; []);
 
 def gl_trust_candidates($approvals):
   [ ( ($approvals.approved_by // [])[] | .user ),
-    ( _gl_human_notes[] | select((.body // "") | names_verdict_or_head) | .author )
+    ( _gl_human_notes[] | select((.body // "") | trust_matters) | .author )
     | select(type == "object")
     | select((.id | type) == "number" and (.username | type) == "string" and .username != "")
     | {id, username} ]
@@ -178,7 +181,8 @@ def gl_pr($graph_backend):
       checks: ($m | gl_checks($parents)),
       task_id: ({body: ($m.description // ""), headRefName: ($m.source_branch // "")} | gh_task_id($graph_backend)),
       labels: $labels,
-      patch_iteration: ({comments: $notes} | gh_patch_iteration),
+      patch_iteration: ([ $notes[] | {body: (.body // ""), trusted: (.author | _gl_trusted($trusted))} ]
+                        | patch_iteration),
       reviewed_at_head: ([ $notes[] | {body: (.body // ""), trusted: (.author | _gl_trusted($trusted))} ]
                          | reviewed_at_head($m.sha)),
       approved_at_head: ($reviews | approved_at_head($m.sha)),

@@ -224,7 +224,7 @@ Every forge adapter's `pr-view`/`pr-list` emits PRs of exactly this shape
 | `checks` | `success` \| `pending` \| `failure` \| `none` | rolled up over all required checks. |
 | `task_id` | string \| null | linkage, §4.3. |
 | `labels` | [string] | |
-| `patch_iteration` | int | highest `Patch iteration: n/3` found in the PR comments (0 if none). |
+| `patch_iteration` | int | highest `Patch iteration: n/3` found in the PR comments **by trusted authors** (below); 0 if none. A comment by an untrusted author, or by one whose trust cannot be determined, is ignored, so an outsider cannot push a PR to the patch budget with a forged comment (GC81). |
 | `reviewed_at_head` | bool | true when some review **or** comment **by a trusted author** (below) carries a `Reviewed-Head: <sha>` trailer equal to `head_sha`. Every verdict body ends with that trailer, whatever the form: formal review, GitLab note, or comment fallback. A comment has no commit of its own, so the trailer is the only forge-independent way to tie a verdict to a head (GC28, GC29). It says a verdict was posted at the head, whatever that verdict is and whether or not it still stands: a dismissed review's or a revoked approval's trailer counts here too. Which verdict stands there is `verdict_at_head`. |
 | `approved_at_head` | bool | true when `verdict_at_head` is `approve`: the **latest** verdict naming `head_sha` is an approve (a formal approving review that is not dismissed, or a comment (a GitLab note) whose verdict heading names `APPROVE`; §7.1 `pr-reviews`). A later request-changes or comment verdict at the same head supersedes it; a plain comment carrying the trailer and an approve at an older head do not count. This is what "approved at the PR's current head" means in §5 (merge, rebase, reconcile rules 9 and 11); it implies `reviewed_at_head`, and `validate_pr` rejects a PR that has it without `reviewed_at_head`, or whose `verdict_at_head` disagrees (GC28, GC77, GC78). |
 | `verdict_at_head` | `approve` \| `request-changes` \| `comment` \| null | the verdict at the head: that of the **latest** verdict **by a trusted author** (below) whose `Reviewed-Head:` trailer equals `head_sha`, or null when no such verdict names it (`backends/forge-verdict.jq`, one rule for every adapter; GC78). Only approve, request-changes and comment are verdicts: a dismissed review (github, gitea), a revoked approval (gitlab, §7.3) and a pending review are skipped, so the verdict before them stands. Latest is by the verdict's timestamp. A tie, or a verdict with no readable timestamp, never resolves in the approve's favour: at one instant request-changes outranks comment outranks approve; an undated approve is the oldest, an undated request-changes or comment the newest. Non-null implies `reviewed_at_head` (`validate_pr`). `request-changes` here is what reconcile rule 10 acts on, and `comment` what rule 12 acts on (§5). |
@@ -238,7 +238,10 @@ on the PR can write a comment headed as an APPROVE verdict with a
 `reviewed_at_head`, `verdict_at_head`, `approved_at_head` and
 `approved_head_sha` only when its author is **trusted**, and an untrusted one is
 ignored by all four exactly as if it had not been posted: it neither sets a
-verdict nor supersedes a trusted one. An author is trusted when it is the
+verdict nor supersedes a trusted one. `patch_iteration` follows the same rule,
+since a `Patch iteration: n/3` comment is text too and at the budget it
+escalates the PR (§5): only a trusted author's iteration comment is counted. An
+author is trusted when it is the
 authenticated forge account (the one the loop's reads run as; a comment-form
 verdict of a single-account loop is its own) or has write access to the
 repository, as far as the forge exposes that:
@@ -255,7 +258,7 @@ refused), the entry is untrusted. §7.3 gives each adapter's lookup and its
 limits. `pr-reviews` (§7.1) still lists every entry, each with a `trusted`
 field, so an ignored verdict stays visible. The rule lives in
 `backends/forge-verdict.jq`, which reads only that field; the policy core (§5)
-sees the four fields above and needs no rule of its own.
+sees the five fields above and needs no rule of its own.
 
 ### 4.3 PR ↔ task linkage
 
@@ -959,7 +962,7 @@ are derived on read (`list`, `show`) from the node's journal `comment` events, a
 |---|---|
 | `whoami` | The login of the authenticated account. |
 | `pr-create --head H --base B --title T --body-file F [--draft] [--label L]…` | Returns `{number, url}`. `--label` is repeatable; each names an **existing** label, applied to the new PR on every adapter. Each value is exactly one label, never split: a name containing a newline or CR is refused on every adapter, and one containing `,` on github and gitlab (gh CSV-splits `--label`, so github also refuses `"`; GitLab label titles cannot hold `,`), each with exit 1 before any request. A repeated name is applied once. `pr-create` never creates a label: an unknown name exits 1 before the PR is created (github: gh's own name resolution; gitlab: checked against the project's labels, since the create would otherwise make it; gitea: resolved name→id, repo then owner-org labels). gitlab and gitea attach the labels in the create request itself. github cannot (`gh pr create` creates the PR, then labels it in a second request); if that second request fails, the adapter exits 1 naming the created PR's URL, so the caller finds it with `pr-find --head` instead of opening a duplicate. |
-| `pr-view <n>` | A §4.2 PR, including `patch_iteration`, `reviewed_at_head`, `approved_at_head`, `verdict_at_head` and `approved_head_sha`. The last four count trusted authors only (§4.2), which costs the adapter extra reads (§7.3). |
+| `pr-view <n>` | A §4.2 PR, including `patch_iteration`, `reviewed_at_head`, `approved_at_head`, `verdict_at_head` and `approved_head_sha`. All five count trusted authors only (§4.2), which costs the adapter extra reads (§7.3). |
 | `pr-list [--state open\|merged] [--since ISO]` | All matching PRs, **fully paginated** (GC32). Elements carry every §4.2 field. When the forge's list endpoint omits a field (GitLab `head_pipeline`; GitHub `comments`/`reviews` used for `patch_iteration`, `reviewed_at_head` and `approved_at_head`), the adapter hydrates it per PR. |
 | `pr-find --head H` | The open PR for a head branch, or empty. |
 | `pr-review <n> approve\|request-changes\|comment --sha S --body-file F` | Posts a verdict and returns `{posted, form: "formal"\|"comment", url}`. The adapter appends `Reviewed-Head: S` to the body. If the forge rejects a self-review, it falls back to a comment-form review with the same body (GC29). If `*_REVIEW_TOKEN` is set, it posts under that identity instead (GC58). |
@@ -1057,7 +1060,9 @@ does not report a head as moved when its approve was dismissed or revoked
 **Trusted authors (GC81).** Each adapter marks every entry of its `pr-reviews`
 list `trusted` by the lookup in the map above, and `forge-verdict.jq` drops the
 untrusted ones before it applies the rules of the two paragraphs above
-(`reviewed_at_head` included). The lookups, and where each one fails closed:
+(`reviewed_at_head` included). `patch_iteration` is computed the same way, over
+the PR's comments (gitlab: its non-system notes), each marked by the same
+lookup. The lookups, and where each one fails closed:
 
 - **github** reads trust from the `gh pr view` JSON it already has, plus one
   `gh api user` per call for the authenticated login. An entry with no
@@ -1069,12 +1074,14 @@ untrusted ones before it applies the rules of the two paragraphs above
   grants members or outside collaborators less.
 - **gitlab** and **gitea** look up, once per call, each author of an approval
   or review and of a comment that is verdict-headed or carries a
-  `Reviewed-Head:` line; the authenticated user needs no lookup. An author with
+  `Reviewed-Head:` or `Patch iteration: n/m` line; the authenticated user needs
+  no lookup. An author with
   no id (gitlab) or login, a 404, and a 401/403 are untrusted; the adapter
   notes a 401/403 on stderr once per call, since it then trusts only the
   authenticated user. On gitea and forgejo that 403 is the answer to any token
   whose user is not a repository admin, so a separate reviewer account's
-  verdicts count only when the loop's token has repository admin.
+  verdicts, and a separate patcher account's iteration comments, count only
+  when the loop's token has repository admin.
 - **A failed read is not an untrusted author.** A transport error or any other
   status on a trust lookup (or on `GET /user`) fails the call with exit 1, as
   any other failed read does. Reading it as "nobody is trusted" would make
@@ -1403,7 +1410,7 @@ the case assertions it owns.
 | GC28 | captured or doc-derived responses per adapter (open/merged/closed; conflict; checks pass/pending/fail/none; a `Reviewed-Head:` verdict) | normalized §4.2 PRs equal the expected fixtures, `reviewed_at_head`, `approved_at_head`, `verdict_at_head` and `approved_head_sha` included; per adapter, a request-changes, comment or dismissed verdict at the head gives `reviewed_at_head` true and `approved_at_head` false |
 | GC29 | fixture: formal review rejected as self-review (gitlab: no request-changes endpoint, so always a note) | comment-form fallback, `{posted:true, form:"comment"}`, body ends `Reviewed-Head: <sha>` |
 | GC78 | per adapter, verdict lists at one head: approve then request-changes, request-changes then approve, across formal reviews and comment-form verdicts, listed out of order, a comment verdict after an approve, a dismissed review after a standing verdict, one instant for both, an undated verdict, a verdict naming another head; gitlab: an APPROVE note followed by its author's `unapproved this merge request` system note, by another user's, preceded by one, followed by a new APPROVE note, and a human note with that text | `verdict_at_head` is the latest verdict naming the head and `approved_at_head` is true only when that is an approve; a dismissed entry is skipped; a tie or an undated verdict never favours the approve; `approved_head_sha` is the head itself while approved there, else the latest approval's head, a dismissed or revoked one included (an older approve at another head does not outrank a dismissed or revoked approve at the head; a dismissed review headed as a request-changes verdict is no approval); gitlab: the revoked note does not count (`pr-reviews` lists it as `dismissed`), the other four stand |
-| GC81 | per adapter, at one head: an APPROVE and a REQUEST_CHANGES by an untrusted author (github: each association but `OWNER`/`MEMBER`/`COLLABORATOR`, and a missing or null one; gitlab: a non-member, a Reporter, a blocked member, a member answer without `access_level`; gitea: permission `read`/`none`, an unknown user), alone, after a trusted verdict, and at the head while a trusted approve names an older one; the same verdicts by a trusted author and by the authenticated account; an author with no login or id; a trust lookup refused (401/403), and one that fails (500, transport); `GET /user` failing | an untrusted verdict changes none of `reviewed_at_head`, `verdict_at_head`, `approved_at_head`, `approved_head_sha`: an untrusted APPROVE at the head leaves `approved_at_head` false, an untrusted REQUEST_CHANGES leaves `verdict_at_head` null, and neither supersedes a trusted verdict; the trusted ones count; `pr-reviews` lists every entry with `trusted`; a refused lookup is untrusted (exit 0, one stderr note); a failed one exits 1 with no PR printed (github: an unreadable authenticated login is untrusted, exit 0) |
+| GC81 | per adapter, at one head: an APPROVE and a REQUEST_CHANGES by an untrusted author (github: each association but `OWNER`/`MEMBER`/`COLLABORATOR`, and a missing or null one; gitlab: a non-member, a Reporter, a blocked member, a member answer without `access_level`; gitea: permission `read`/`none`, an unknown user), alone, after a trusted verdict, and at the head while a trusted approve names an older one; the same verdicts by a trusted author and by the authenticated account; an author with no login or id; a trust lookup refused (401/403), and one that fails (500, transport); `GET /user` failing; a `Patch iteration: 3/3` comment by an untrusted author on a PR whose trusted iteration comments reach 2/3, and the same comment by a trusted author | an untrusted verdict changes none of `reviewed_at_head`, `verdict_at_head`, `approved_at_head`, `approved_head_sha`: an untrusted APPROVE at the head leaves `approved_at_head` false, an untrusted REQUEST_CHANGES leaves `verdict_at_head` null, and neither supersedes a trusted verdict; the trusted ones count; `pr-reviews` lists every entry with `trusted`; a refused lookup is untrusted (exit 0, one stderr note); a failed one exits 1 with no PR printed (github: an unreadable authenticated login is untrusted, exit 0); the untrusted iteration comment leaves `patch_iteration` at 2, the trusted one makes it 3 |
 | GC30 | `pr-merge --sha` with a stale sha | exit nonzero, no merge request sent (dry-run log) |
 | GC31 | `FORGE_DRY_RUN=1 FORGE=gitlab forge.sh pr-create …` | prints `POST /api/v4/projects/<enc>/merge_requests` + body with source/target/title; with `--label L`, `labels` too (gitea: the resolved ids; github shim: `gh pr create … --label L`) |
 | GC32 | two-page list fixture | all PRs from both pages |

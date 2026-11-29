@@ -23,7 +23,8 @@
 #                          — [PullReview] → [login], unique: the authors whose
 #                            trust can matter (every review's, and those of the
 #                            comments that are verdict-headed or carry a
-#                            `Reviewed-Head:` line). An author without a
+#                            `Reviewed-Head:` or `Patch iteration: n/m` line:
+#                            forge-verdict.jq `trust_matters`). An author without a
 #                            non-empty `login` is left out, so it is never
 #                            looked up and stays untrusted.
 #   gt_comments            — [Comment] → [{author, body, at, url}]
@@ -32,11 +33,13 @@
 #   gt_merged              — keep merged PRs (`merged == true`).
 #   gt_merged_since($t)    — keep PRs merged at or after ISO-8601 $t.
 #
-# The §4.3 linkage precedence, `patch_iteration` and the
+# The §4.3 linkage precedence and the
 # ISO-8601 parser are forge-neutral rules: they are reused from forge-github.jq
 # (fed github-named fields) rather than restated, so the two adapters cannot drift.
 # `reviewed_at_head`, `verdict_at_head`, `approved_at_head` and `approved_head_sha` are
-# forge-verdict.jq's rules over this adapter's `gt_reviews`.
+# forge-verdict.jq's rules over this adapter's `gt_reviews`, and `patch_iteration`
+# its rule over the issue comments: only a comment whose author is in `trusted`
+# is counted.
 include "pr";
 include "shape";
 include "forge-github";
@@ -108,7 +111,7 @@ def gt_reviews: gt_reviews([]; []);
 
 def gt_trust_candidates($comments):
   [ ( .[] | .user ),
-    ( ($comments // [])[] | select((.body // "") | names_verdict_or_head) | .user )
+    ( ($comments // [])[] | select((.body // "") | trust_matters) | .user )
     | select(type == "object") | .login
     | select(type == "string" and . != "") ]
   | unique;
@@ -129,7 +132,8 @@ def gt_pr($graph_backend):
       checks: ((.statuses // []) | gt_checks),
       task_id: ({body: ($p.body // ""), headRefName: ($p.head.ref // "")} | gh_task_id($graph_backend)),
       labels: $labels,
-      patch_iteration: ({comments: $comments} | gh_patch_iteration),
+      patch_iteration: ([ $comments[] | {body: (.body // ""), trusted: (.user | _gt_trusted($trusted))} ]
+                        | patch_iteration),
       reviewed_at_head: ([ ($reviews[], $comments[]) | {body: (.body // ""), trusted: (.user | _gt_trusted($trusted))} ]
                          | reviewed_at_head($p.head.sha)),
       approved_at_head: ($reviews | gt_reviews($comments; $trusted) | approved_at_head($p.head.sha)),
