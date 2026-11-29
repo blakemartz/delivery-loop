@@ -470,7 +470,8 @@ a comment never changes the node's parsed metadata. Agents treat the
 `comment` events that are not script-written markers (`CLAIM `,
 `CLAIM-WITHDRAWN `, `RELEASED:`, `RECLAIMED`, `STALE-CLAIM-PING`,
 `AUTO-CLOSE:`, `TRANSITIONED:`, `MERGE-NEEDS-HUMAN:`, `REVIEW-NEEDS-HUMAN:`,
-`PROMOTE-GATE-RED:`, `nothing to promote:`) as part of the task contract, because the
+`PROMOTE-GATE-RED:`, `nothing to promote:`) or the reviewer's own
+`REVIEW-UNTRUSTED:` escalation as part of the task contract, because the
 implementer-side roles never write free-text node comments.
 
 **`github`** (default). Nodes are issues: kind from the `task` / `epic` /
